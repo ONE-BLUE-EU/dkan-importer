@@ -233,6 +233,14 @@ The data dictionary is automatically converted to JSON Schema format for validat
 - `object` → JSON Schema `object`
 - Everything else → JSON Schema `string`
 
+A field is compulsory when its title ends with `*` or its `constraints` have `"required": true`. A blank cell in a compulsory field is a validation error.
+
+The field's `constraints` `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` and `enum` are checked for every cell. An `enum` lists the allowed values. A field that is not compulsory also accepts a blank cell. Any other value is refused, naming the allowed values:
+
+```
+Invalid format at row[2]./Sex: value must be one of: "M", "F", "U" (or blank)
+```
+
 ## Excel File Format
 
 - The first row should contain column headers that match the data dictionary field names

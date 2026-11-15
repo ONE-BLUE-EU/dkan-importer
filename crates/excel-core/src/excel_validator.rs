@@ -3478,17 +3478,23 @@ impl ExcelValidator {
             // Enum constraint
             ValidationErrorKind::Enum { options } => ValidationError::InvalidFormat {
                 path: path.to_string(),
-                message: format!(
-                    "value must be one of: {}",
-                    options
-                        .as_array()
-                        .map(|arr| arr
-                            .iter()
+                message: match options.as_array() {
+                    // A null option is a blank cell, which the run log names "blank"
+                    Some(arr) => format!(
+                        "value must be one of: {}{}",
+                        arr.iter()
+                            .filter(|v| !v.is_null())
                             .map(|v| v.to_string())
                             .collect::<Vec<_>>()
-                            .join(", "))
-                        .unwrap_or_else(|| "specified options".to_string())
-                ),
+                            .join(", "),
+                        if arr.contains(&Value::Null) {
+                            " (or blank)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    None => "value must be one of: specified options".to_string(),
+                },
             },
 
             // Type constraint

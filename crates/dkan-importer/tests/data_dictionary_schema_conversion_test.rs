@@ -117,3 +117,82 @@ fn test_dkan_schema_conversion_basic() {
     let required = &json_schema["required"];
     assert!(required.as_array().unwrap().contains(&json!("Name")));
 }
+
+/// A DKAN dictionary with one optional and one compulsory field, each with allowed values, as the
+/// Biota parameters dictionary has for "Sex" and "Individual or Pool*".
+fn allowed_values_schema() -> excel_core::serde_json::Value {
+    let dkan_schema = json!({
+        "title": "Allowed values",
+        "fields": [
+            {
+                "name": "sex",
+                "title": "Sex",
+                "type": "string",
+                "constraints": { "enum": ["M", "F", "U"] }
+            },
+            {
+                "name": "individual_or_pool",
+                "title": "Individual or Pool*",
+                "type": "string",
+                "constraints": { "enum": ["Individual", "Pool"] }
+            }
+        ]
+    });
+    let normalized = DataDictionary::normalize_field_data_for_tests(dkan_schema).unwrap();
+    DataDictionary::convert_data_dictionary_to_json_schema(&normalized).unwrap()
+}
+
+/// Validate one data row under the headers "Sex" and "Individual or Pool*".
+fn validate_allowed_values_row(
+    row: Vec<excel_core::test_utils::Cell>,
+) -> Result<(), excel_core::RowsRefused> {
+    use excel_core::test_utils::{Cell::Text, test_workbook};
+    let rows = vec![vec![Text("Sex"), Text("Individual or Pool*")], row];
+    let mut validator = excel_core::ExcelValidatorBuilder::new(
+        test_workbook(&rows),
+        "Sheet1",
+        allowed_values_schema(),
+    )
+    .build()
+    .unwrap_or_else(|e| panic!("the row must not stop the build: {e:#}"));
+    validator.validate_excel()
+}
+
+#[test]
+fn an_optional_field_with_allowed_values_accepts_a_blank_cell() {
+    use excel_core::test_utils::Cell::{Empty, Text};
+    let result = validate_allowed_values_row(vec![Empty, Text("Pool")]);
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[test]
+fn an_optional_field_with_allowed_values_accepts_an_allowed_value() {
+    use excel_core::test_utils::Cell::Text;
+    let result = validate_allowed_values_row(vec![Text("F"), Text("Pool")]);
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[test]
+fn an_optional_field_with_allowed_values_refuses_any_other_value() {
+    use excel_core::test_utils::Cell::Text;
+    let refused = validate_allowed_values_row(vec![Text("Female"), Text("Pool")])
+        .expect_err("a value not in the allowed list must be refused");
+    let report = refused
+        .invalid_rows
+        .expect("the row must be reported")
+        .report;
+    let expected = r#"/Sex: value must be one of: "M", "F", "U" (or blank)"#;
+    assert!(report.contains(expected), "{report}");
+}
+
+#[test]
+fn a_compulsory_field_with_allowed_values_refuses_a_blank_cell() {
+    use excel_core::test_utils::Cell::{Empty, Text};
+    let refused = validate_allowed_values_row(vec![Text("F"), Empty])
+        .expect_err("a blank compulsory cell must be refused");
+    let report = refused
+        .invalid_rows
+        .expect("the row must be reported")
+        .report;
+    assert!(report.contains("Individual or Pool"), "{report}");
+}

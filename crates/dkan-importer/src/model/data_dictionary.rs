@@ -238,7 +238,15 @@ impl DataDictionary {
                 }
 
                 if let Some(enum_values) = constraints.get("enum") {
-                    property.insert("enum".to_string(), enum_values.clone());
+                    // A blank cell is null, which an optional field accepts like its null type
+                    let mut enum_values = enum_values.clone();
+                    if !will_be_required
+                        && let Some(values) = enum_values.as_array_mut()
+                        && !values.contains(&Value::Null)
+                    {
+                        values.push(Value::Null);
+                    }
+                    property.insert("enum".to_string(), enum_values);
                 }
             }
 
