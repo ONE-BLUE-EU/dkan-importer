@@ -6,6 +6,7 @@ use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
+use excel_core::master_index::MasterIndex;
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -70,13 +71,15 @@ pub struct Import {
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
+    /// The path of the Master data index, as given; see [`MasterIndex`]
+    pub index_file: Option<String>,
 }
 
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
     type Dkan: Dkan;
 
-    /// The bytes of the Excel file at `path`
+    /// The bytes of the Excel file at `path`: the file imported, or the Master data index
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>>;
 
     /// DKAN at `base_url`, logged in as `username`: asking for the password, unless it was given
@@ -130,6 +133,9 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
             .iter()
             .map(|sheet| format!("Excel sheet: {sheet}")),
     );
+    if let Some(index_file) = &import.index_file {
+        lines.push(format!("Master data index: {}", file_name(index_file)));
+    }
     lines.extend([
         format!("Dataset Name: {dataset_name}"),
         format!("Dataset ID: {}", import.dataset_id),
@@ -146,6 +152,8 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
 struct Reached<D> {
     dkan: D,
     workbook: Vec<u8>,
+    /// When one is given
+    index: Option<MasterIndex>,
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
     data_dictionary: Result<DataDictionary>,
@@ -161,6 +169,16 @@ fn reach_dkan<E: Environment>(
     let workbook = environment
         .read_excel(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
+    // Also before asking for the password: a wrong index stops the run
+    let index = match &import.index_file {
+        None => None,
+        Some(path) => {
+            let bytes = environment
+                .read_excel(path)
+                .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
+            Some(MasterIndex::parse(&bytes)?)
+        }
+    };
 
     let dkan = environment.connect(base_url, &import.username)?;
     // A bad login must stop the run before anything is written
@@ -174,6 +192,7 @@ fn reach_dkan<E: Environment>(
     Ok(Reached {
         dkan,
         workbook,
+        index,
         dataset_name,
         data_dictionary,
     })
@@ -301,9 +320,13 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     let Reached {
         dkan,
         workbook,
+        index,
         data_dictionary,
         ..
     } = reached?;
+    if let Some(index) = &index {
+        log.info(&format!("✅ {}", index.summary()))?;
+    }
     let data_dictionary = data_dictionary?;
     let json_schema = data_dictionary.to_json_schema()?;
     let title_to_name_mapping =

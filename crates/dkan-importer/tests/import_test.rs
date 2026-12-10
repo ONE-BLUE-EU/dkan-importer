@@ -125,6 +125,8 @@ impl Dkan for FakeDkan {
 struct FakeEnvironment {
     /// The Excel file's bytes; `None` when it cannot be read
     excel: Option<Vec<u8>>,
+    /// The bytes of the Master data index at [`INDEX_PATH`]; `None` when it cannot be read
+    index: Option<Vec<u8>>,
     /// Handed over once, on connecting
     dkan: Option<FakeDkan>,
     /// The base URL and user of each connection
@@ -141,8 +143,12 @@ impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        self.excel
-            .clone()
+        let file = if path == INDEX_PATH {
+            &self.index
+        } else {
+            &self.excel
+        };
+        file.clone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no file {path}")))
     }
 
@@ -224,6 +230,7 @@ fn import() -> Import {
         csv_file_name: CSV_FILE_NAME.to_string(),
         unpivot: None,
         extra_columns_to: None,
+        index_file: None,
     }
 }
 
@@ -234,6 +241,7 @@ fn sheet_names(names: &[&str]) -> SheetNames {
 fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
     FakeEnvironment {
         excel: Some(excel),
+        index: None,
         dkan: Some(dkan),
         connections: Vec::new(),
         error_log: Vec::new(),
@@ -988,5 +996,152 @@ fn a_missing_sheet_among_those_given_stops_the_run_before_the_upload() {
         outcome.calls,
         vec![Call::CheckLogin, dataset_title(), data_dictionary()]
     );
+    assert!(outcome.saved_csv.is_empty());
+}
+
+/// The path given with --index in these tests; the fake environment serves the index at it
+const INDEX_PATH: &str = "data/Master data index.xlsx";
+
+/// A Master data index with one matrix, one station and one Station mapping row
+fn index_workbook() -> Vec<u8> {
+    test_workbook_with_sheets(&[
+        (
+            "Matrix mapping",
+            &[
+                vec![
+                    Text("Sample matrix"),
+                    Text("matrix"),
+                    Text("matrix_code"),
+                    Text("submatrix"),
+                ],
+                vec![Text("seawater"), Text("Seawater"), Text("SW"), Empty],
+            ],
+        ),
+        (
+            "Stations",
+            &[
+                vec![
+                    Text("station_id"),
+                    Text("case_study_code"),
+                    Text("campaign_code"),
+                    Text("source_station_labels"),
+                ],
+                vec![Text("ST01"), Text("C01"), Text("ESP25"), Text("OBM_ST01")],
+            ],
+        ),
+        (
+            "Station mapping",
+            &[
+                vec![
+                    Text("source_file"),
+                    Text("row_start"),
+                    Text("row_end"),
+                    Text("campaign_code"),
+                    Text("station_id"),
+                ],
+                vec![
+                    Text("samples.xlsx"),
+                    Number(2.0),
+                    Number(3.0),
+                    Text("ESP25"),
+                    Text("ST01"),
+                ],
+            ],
+        ),
+    ])
+}
+
+fn import_with_index() -> Import {
+    Import {
+        index_file: Some(INDEX_PATH.to_string()),
+        ..import()
+    }
+}
+
+/// The top of the run log of an import given the index
+fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
+    header(dataset_name, dictionary_name).replacen(
+        "Excel sheet: Sheet1\n",
+        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\n",
+        1,
+    )
+}
+
+/// For now the index is only checked: the rows are uploaded as written
+#[test]
+fn an_index_is_named_at_the_top_and_summarised_and_the_rows_are_uploaded_as_written() {
+    let mut environment = environment(valid_sheet(), dkan(None, None));
+    environment.index = Some(index_workbook());
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    assert_eq!(outcome.error, None);
+    let summary =
+        "✅ Master data index: 1 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)\n";
+    let top = header_with_index(DATASET_TITLE, "Samples");
+    assert!(
+        outcome.log.starts_with(&format!("{top}{summary}")),
+        "{}",
+        outcome.log
+    );
+    assert!(outcome.stdout.starts_with(summary), "{}", outcome.stdout);
+    let expected = vec![(CSV_FILE_NAME.to_string(), VALID_CSV.to_string())];
+    assert_eq!(outcome.saved_csv, expected);
+    assert!(outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+}
+
+#[test]
+fn without_an_index_nothing_about_one_is_logged() {
+    let outcome = run_import(&import(), environment(valid_sheet(), dkan(None, None)));
+
+    assert_eq!(outcome.error, None);
+    assert!(
+        !outcome.log.contains("Master data index"),
+        "{}",
+        outcome.log
+    );
+}
+
+#[test]
+fn an_unreadable_index_stops_the_run_before_asking_for_the_password() {
+    // environment() gives no index
+    let outcome = run_import(
+        &import_with_index(),
+        environment(valid_sheet(), dkan(None, None)),
+    );
+
+    let expected = "Cannot read the Master data index \"data/Master data index.xlsx\": no file data/Master data index.xlsx";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.calls.is_empty());
+    let logged = format!(
+        "{}❌ {expected}\n{}",
+        header_with_index(NOT_REACHED, NOT_REACHED),
+        nothing_done()
+    );
+    assert_eq!(outcome.log, logged);
+}
+
+#[test]
+fn an_index_with_problems_stops_the_run_before_asking_for_the_password_listing_them() {
+    let mut environment = environment(valid_sheet(), dkan(None, None));
+    environment.index = Some(test_workbook_with_sheets(&[(
+        "Matrix mapping",
+        &[vec![
+            Text("Sample matrix"),
+            Text("matrix"),
+            Text("matrix_code"),
+            Text("submatrix"),
+        ]],
+    )]));
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "The Master data index cannot be used:
+  - The sheet \"Stations\" is missing.
+  - The sheet \"Station mapping\" is missing.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.calls.is_empty());
     assert!(outcome.saved_csv.is_empty());
 }

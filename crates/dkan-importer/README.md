@@ -59,6 +59,7 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
+- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. See [Master data index](#master-data-index)
 
 ### Unpivoting a wide sheet
 
@@ -195,6 +196,18 @@ ST01-b     | {"Remark 3":"Super dirty","Slice num":2}
 - The JSON is validated like any other value, so a field with a maximum length refuses rows whose JSON is longer.
 - Data in a column without a header is still refused.
 - Before validating, it prints what it will do, for example: `Moving 2 extra column(s) into Remark 3: column C "Slice num", column D "DNA (Yes/No)"; 2 row(s) have extra data.`
+
+### Master data index
+
+`--index` gives the Master data index workbook (`.xlsx`), whose sheets say how each Sample row is normalised: **Matrix mapping** (each Sample matrix written in a template, with the uniform matrix, its code and sub-matrix), **Stations** (each station of a campaign, with the labels templates use for it) and **Station mapping** (the station of rows of a template).
+
+```bash
+dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
+```
+
+The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
+
+For now the index is only checked: the rows are imported as written. Normalising them is planned in [BACKLOG.md](../../BACKLOG.md).
 
 ### Merging several sheets
 

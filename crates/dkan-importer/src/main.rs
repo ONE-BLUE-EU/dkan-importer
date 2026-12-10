@@ -211,6 +211,18 @@ struct Args {
         verbatim_doc_comment
     )]
     extra_columns_to: Option<String>,
+
+    /// The Master data index workbook (.xlsx), which says how Sample rows are normalised.
+    ///
+    /// It is read and checked before asking for the password: a missing sheet or column
+    /// (Matrix mapping, Stations, Station mapping), or a cell its rows cannot be read
+    /// with, stops the run, listing every problem. For now the index is only checked;
+    /// the rows are imported as written.
+    ///
+    /// Example:
+    ///   dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
+    #[arg(long, value_name = "PATH", verbatim_doc_comment)]
+    index: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -247,6 +259,7 @@ fn main() -> ExitCode {
         csv_file_name: files.csv,
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
+        index_file: arguments.index,
     };
     let mut environment = Terminal {
         password: arguments.password,
