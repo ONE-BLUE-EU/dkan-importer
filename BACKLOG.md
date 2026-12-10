@@ -133,8 +133,12 @@ What is fine everywhere:
 Fix in the index (us, no PO needed):
 - [x] Station mapping column A, Iberian Peninsula: `… Vibrio fischerii.xlsx` → `… final.xlsx`
   (rows 871–1350; all 2,441 template rows still match). Done 2026-12-09 in the local copy.
-- [ ] Station mapping column A, Spanish Coast: `Sample_Collection&Results_MedSea_SpanishCoast_JulAug25 1.xlsx` →
-  `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx`, after PO 3 is settled.
+- [x] Station mapping column A, Spanish Coast: `Sample_Collection&Results_MedSea_SpanishCoast_JulAug25 1.xlsx` →
+  `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx` (A174:A848, 675 cells), and the same
+  name in Stations column G, `source_files` (G67:G92, 26 cells, not read by the importer). Done
+  2026-12-10 in the local copy; the remote file is updated by hand. The 112 rows labelled N/A
+  cover template rows 2–1078 and still fit; the ranges from row 1152 are stale but unused, as
+  those rows have a Station Label.
 - [x] `data/Sample_Collection&Results_Arctic 1 (1).xlsx`, a byte-for-byte copy of
   `Sample_Collection&Results_Arctic 1.xlsx`, deleted.
 
