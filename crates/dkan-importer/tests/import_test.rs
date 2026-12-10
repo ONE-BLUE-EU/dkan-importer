@@ -2,7 +2,7 @@
 
 use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
 use dkan_importer::import::{
-    Environment, Import, IndexFiles, SheetNames, VALIDATION_REPORT_TITLE, run,
+    Environment, Import, SAMPLE_REGISTRY_PATH, SheetNames, VALIDATION_REPORT_TITLE, run,
 };
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
@@ -129,8 +129,10 @@ struct FakeEnvironment {
     excel: Option<Vec<u8>>,
     /// The bytes of the Master data index at [`INDEX_PATH`]; `None` when it cannot be read
     index: Option<Vec<u8>>,
-    /// The bytes of the sample registry at [`REGISTRY_PATH`]; `None` when it cannot be read
+    /// The bytes of the sample registry at [`SAMPLE_REGISTRY_PATH`]; `None` when it is missing
     registry: Option<Vec<u8>>,
+    /// Reading the registry fails other than by its being missing
+    reading_registry_fails: bool,
     /// Each sample registry saved: its path and contents
     saved_registry: Vec<(String, String)>,
     saving_registry_fails: bool,
@@ -150,9 +152,15 @@ impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        if path == SAMPLE_REGISTRY_PATH && self.reading_registry_fails {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ));
+        }
         let file = match path {
             INDEX_PATH => &self.index,
-            REGISTRY_PATH => &self.registry,
+            SAMPLE_REGISTRY_PATH => &self.registry,
             _ => &self.excel,
         };
         file.clone()
@@ -247,7 +255,7 @@ fn import() -> Import {
         csv_file_name: CSV_FILE_NAME.to_string(),
         unpivot: None,
         extra_columns_to: None,
-        index: None,
+        index_file: None,
     }
 }
 
@@ -260,6 +268,7 @@ fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
         excel: Some(excel),
         index: None,
         registry: None,
+        reading_registry_fails: false,
         saved_registry: Vec::new(),
         saving_registry_fails: false,
         dkan: Some(dkan),
@@ -1022,8 +1031,6 @@ fn a_missing_sheet_among_those_given_stops_the_run_before_the_upload() {
 
 /// The path given with --index in these tests; the fake environment serves the index at it
 const INDEX_PATH: &str = "data/Master data index.xlsx";
-/// The path given with --registry in these tests; the fake environment serves the registry at it
-const REGISTRY_PATH: &str = "data/sample-registry.csv";
 const REGISTRY_HEADER: &str = "campaign,sample_tag,sample_code,number\n";
 
 /// A Master data index with one matrix, one station and one Station mapping row
@@ -1084,10 +1091,7 @@ fn index_workbook() -> Vec<u8> {
 
 fn import_with_index() -> Import {
     Import {
-        index: Some(IndexFiles {
-            index: INDEX_PATH.to_string(),
-            registry: REGISTRY_PATH.to_string(),
-        }),
+        index_file: Some(INDEX_PATH.to_string()),
         ..import()
     }
 }
@@ -1096,7 +1100,7 @@ fn import_with_index() -> Import {
 fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
     header(dataset_name, dictionary_name).replacen(
         "Excel sheet: Sheet1\n",
-        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\nSample registry: sample-registry.csv\n",
+        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\nSample registry: data/sample-registry.csv\n",
         1,
     )
 }
@@ -1177,7 +1181,7 @@ S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01,ST01,Seawater,bottom
     assert_eq!(outcome.saved_csv, expected);
     let registry =
         format!("{REGISTRY_HEADER}ESP25,S1,OBM_ST01_1,1\nESP25,S4,OBM_ST01_1,1\nESP25,S3,,2\n");
-    let expected = vec![(REGISTRY_PATH.to_string(), registry)];
+    let expected = vec![(SAMPLE_REGISTRY_PATH.to_string(), registry)];
     assert_eq!(outcome.saved_registry, expected);
     let summary =
         "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)
@@ -1357,13 +1361,28 @@ fn an_index_with_problems_stops_the_run_before_asking_for_the_password_listing_t
 }
 
 #[test]
-fn an_unreadable_registry_stops_the_run_before_asking_for_the_password() {
+fn a_missing_registry_stops_the_run_before_asking_for_the_password() {
     let mut environment = index_environment(valid_sheet(), None);
     environment.registry = None;
 
     let outcome = run_import(&import_with_index(), environment);
 
-    let expected = "Cannot read the sample registry \"data/sample-registry.csv\": no file data/sample-registry.csv";
+    let expected = "The sample registry \"data/sample-registry.csv\" was not found, and --index needs it to number the Sample codes. It is committed to the importer's repository: run the importer from the repository's root, and restore the file with git if it is missing. Never start a new one: numbers already given would be given again.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.saved_csv.is_empty());
+    assert!(outcome.saved_registry.is_empty());
+}
+
+#[test]
+fn an_unreadable_registry_stops_the_run_before_asking_for_the_password() {
+    let mut environment = index_environment(valid_sheet(), None);
+    environment.reading_registry_fails = true;
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected =
+        "Cannot read the sample registry \"data/sample-registry.csv\": permission denied";
     assert_eq!(outcome.error.as_deref(), Some(expected));
     assert!(outcome.connections.is_empty());
     assert!(outcome.saved_registry.is_empty());
@@ -1413,7 +1432,7 @@ S2,ONE-BLUE_C01_ESP25_ST01_SW_000007,OBM_ST01,ST01,Seawater,bottom
     let registry = format!("{REGISTRY_HEADER}ESP25,S2,C2,7\nESP25,S1,C1,8\n");
     assert_eq!(
         outcome.saved_registry,
-        vec![(REGISTRY_PATH.to_string(), registry)]
+        vec![(SAMPLE_REGISTRY_PATH.to_string(), registry)]
     );
     assert!(
         outcome
@@ -1499,12 +1518,12 @@ fn the_registry_is_saved_even_when_the_upload_fails() {
     let registry = format!("{REGISTRY_HEADER}ESP25,S1,,1\n");
     assert_eq!(
         outcome.saved_registry,
-        vec![(REGISTRY_PATH.to_string(), registry)]
+        vec![(SAMPLE_REGISTRY_PATH.to_string(), registry)]
     );
     assert!(
         outcome
             .log
-            .contains("✅ Sample registry saved: sample-registry.csv (1 parent sample(s))\n"),
+            .contains("✅ Sample registry saved: data/sample-registry.csv (1 parent sample(s)). Commit it with git.\n"),
         "{}",
         outcome.log
     );

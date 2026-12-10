@@ -72,18 +72,15 @@ pub struct Import {
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
-    /// The files to normalise the Sample rows with, when given
-    pub index: Option<IndexFiles>,
+    /// The path of the Master data index, as given; see [`MasterIndex`]. With it, the Sample
+    /// codes are numbered with the registry at [`SAMPLE_REGISTRY_PATH`].
+    pub index_file: Option<String>,
 }
 
-/// The files the Sample rows are normalised with, each path as given: never one without the other
-#[derive(Debug, Clone)]
-pub struct IndexFiles {
-    /// The Master data index; see [`MasterIndex`]
-    pub index: String,
-    /// The numbers of the parent samples; see [`Registry`]
-    pub registry: String,
-}
+/// Where the sample registry is, relative to the directory the importer runs in: committed to
+/// this repository, so that everyone who imports numbers the Sample codes from the same file.
+/// See [`Registry`].
+pub const SAMPLE_REGISTRY_PATH: &str = "data/sample-registry.csv";
 
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
@@ -99,7 +96,7 @@ pub trait Environment {
     /// Save `csv`, the CSV file uploaded, as `file_name`, beside the run log
     fn save_csv(&mut self, file_name: &str, csv: &[u8]) -> io::Result<()>;
 
-    /// Replace the sample registry at `path` with `csv`
+    /// Replace the sample registry at `path` ([`SAMPLE_REGISTRY_PATH`]) with `csv`
     fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()>;
 
     /// Append `details` to the error log under `title`
@@ -147,9 +144,9 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
             .iter()
             .map(|sheet| format!("Excel sheet: {sheet}")),
     );
-    if let Some(files) = &import.index {
-        lines.push(format!("Master data index: {}", file_name(&files.index)));
-        lines.push(format!("Sample registry: {}", file_name(&files.registry)));
+    if let Some(index_file) = &import.index_file {
+        lines.push(format!("Master data index: {}", file_name(index_file)));
+        lines.push(format!("Sample registry: {SAMPLE_REGISTRY_PATH}"));
     }
     lines.extend([
         format!("Dataset Name: {dataset_name}"),
@@ -185,18 +182,20 @@ fn reach_dkan<E: Environment>(
         .read_excel(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
     // Also before asking for the password: a wrong index or registry stops the run
-    let index = match &import.index {
+    let index = match &import.index_file {
         None => None,
-        Some(files) => {
-            let path = &files.index;
+        Some(path) => {
             let bytes = environment
                 .read_excel(path)
                 .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
             let index = MasterIndex::parse(&bytes)?;
-            let path = &files.registry;
-            let bytes = environment
-                .read_excel(path)
-                .map_err(|e| format!("Cannot read the sample registry \"{path}\": {e}"))?;
+            let path = SAMPLE_REGISTRY_PATH;
+            let bytes = environment.read_excel(path).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => format!(
+                    "The sample registry \"{path}\" was not found, and --index needs it to number the Sample codes. It is committed to the importer's repository: run the importer from the repository's root, and restore the file with git if it is missing. Never start a new one: numbers already given would be given again."
+                ),
+                _ => format!("Cannot read the sample registry \"{path}\": {e}"),
+            })?;
             Some((index, Registry::parse(&bytes)?))
         }
     };
@@ -452,19 +451,15 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     // Also before the upload: the codes uploaded must be in the registry, or a later import could
     // give their numbers again. A failed upload leaves numbers registered but unused, and the
     // next import of the same rows gets the same numbers.
-    if let (Some(files), Some(normalise)) = (&import.index, &normalise) {
+    if let Some(normalise) = &normalise {
         let registry = normalise.registry.to_csv()?;
         environment
-            .save_registry(&files.registry, &registry)
+            .save_registry(SAMPLE_REGISTRY_PATH, &registry)
             .map_err(|e| {
-                format!(
-                    "Cannot save the sample registry \"{}\": {e}",
-                    files.registry
-                )
+                format!("Cannot save the sample registry \"{SAMPLE_REGISTRY_PATH}\": {e}")
             })?;
         log.info(&format!(
-            "✅ Sample registry saved: {} ({} parent sample(s))",
-            file_name(&files.registry),
+            "✅ Sample registry saved: {SAMPLE_REGISTRY_PATH} ({} parent sample(s)). Commit it with git.",
             normalise.registry.parents()
         ))?;
     }

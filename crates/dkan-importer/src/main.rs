@@ -7,7 +7,7 @@ use clap::Parser;
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Environment, Import, IndexFiles, SheetNames, run},
+    import::{Environment, Import, SheetNames, run},
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -225,33 +225,26 @@ struct Args {
     /// says is not a sample (such as "field data") are left out, and listed in the run
     /// log. A matrix the index does not have stops the run, listing its rows.
     ///
+    /// Each row's Sample Code becomes ONE-BLUE_<case study>_<campaign>_<station>_<matrix
+    /// code>_<number>. Rows with the same Sample Code are one parent sample, sharing the
+    /// number; so are rows with different Sample Codes but the same station, matrix,
+    /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
+    /// Sample Code is a parent of its own. The numbers are kept in the sample registry,
+    /// data/sample-registry.csv in the importer's repository, so run the importer from the
+    /// repository's root: a missing registry stops the run. A parent keeps the number the
+    /// registry has for any of its rows (by campaign, Sample Tag and the template's Sample
+    /// Code); a new parent gets the number after the largest. The registry is saved before
+    /// the upload; commit it afterwards.
+    ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
     #[arg(
         long,
         value_name = "PATH",
         conflicts_with = "unpivot",
-        requires = "registry",
         verbatim_doc_comment
     )]
     index: Option<String>,
-
-    /// The sample registry (CSV), which keeps the numbers of the parent samples in the new
-    /// Sample codes. Only with --index, which needs it.
-    ///
-    /// Each row's Sample Code becomes ONE-BLUE_<case study>_<campaign>_<station>_<matrix
-    /// code>_<number>. Rows with the same Sample Code are one parent sample, sharing the
-    /// number; so are rows with different Sample Codes but the same station, matrix,
-    /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
-    /// Sample Code is a parent of its own. A parent keeps the number the registry has for
-    /// any of its rows (by campaign, Sample Tag and the template's Sample Code); a new
-    /// parent gets the number after the largest. The registry is saved before the upload.
-    /// Start with a file holding only the header: campaign,sample_tag,sample_code,number
-    ///
-    /// Example:
-    ///   dkan-importer ... --index "Master data index.xlsx" --registry sample-registry.csv
-    #[arg(long, value_name = "PATH", requires = "index", verbatim_doc_comment)]
-    registry: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -288,15 +281,7 @@ fn main() -> ExitCode {
         csv_file_name: files.csv,
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
-        index: match (arguments.index, arguments.registry) {
-            (Some(index), Some(registry)) => Some(IndexFiles { index, registry }),
-            (None, None) => None,
-            // clap makes each require the other
-            _ => {
-                eprintln!("❌ --index and --registry go together");
-                return ExitCode::FAILURE;
-            }
-        },
+        index_file: arguments.index,
     };
     let mut environment = Terminal {
         password: arguments.password,

@@ -69,14 +69,13 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
   Stations sheet's coordinates don't block the import. They should still be fixed: ST01 of ESP25
   (Stations row 67) has longitude 8.99455 and extent 1,122 km, an average that includes the
   `15.727E` typo; it should be 2.2621. 29 stations are flagged `coordinate_extent_over_5_km_review`.
-- **The sample number registry is a CSV file given with `--registry`** (2026-12-10, replacing
-  "committed to this repository": `data/` is not in git, and the importer should not decide where
-  it lives). One line per row imported, `campaign,sample_tag,sample_code,number`, so that a parent
+- **The sample number registry is `data/sample-registry.csv`, committed to this repository**
+  (decided 2026-12-10). The path is fixed: `--index` reads it, and a missing file stops the run
+  naming it. `.gitignore` keeps the rest of `data/` out of git. One line per row imported, `campaign,sample_tag,sample_code,number`, so that a parent
   keeps its number when a template is imported again. **One counter for the whole project.** It is
   saved **before** the upload, not after: a code uploaded but not registered could be given again,
   while a number registered but unused after a failed upload is only a gap, reused when the same
-  rows are imported again. **Open:** where the one shared copy lives, so two people importing don't
-  give the same numbers.
+  rows are imported again. Whoever imports commits the registry afterwards, and pulls before.
 - **The sub-matrix goes into a new `sub_matrix` field** in the DKAN data dictionary, so the front
   end can filter on it. Taken from the `submatrix` column of Matrix mapping. The same dictionary
   change updates the allowed Matrix values to the new ones (Seawater, Sediment, Sea ice, Biota, Snow).

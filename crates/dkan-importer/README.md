@@ -59,8 +59,7 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
-- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. Needs `--registry`. See [Master data index](#master-data-index)
-- **`--registry PATH`** (with `--index`) - The sample registry (CSV), which keeps the numbers of the new Sample codes. See [The new Sample code](#the-new-sample-code)
+- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. Needs the sample registry, `data/sample-registry.csv`, so run from the repository's root. See [Master data index](#master-data-index)
 
 ### Unpivoting a wide sheet
 
@@ -203,7 +202,7 @@ ST01-b     | {"Remark 3":"Super dirty","Slice num":2}
 `--index` gives the Master data index workbook (`.xlsx`), whose sheets say how each Sample row is normalised: **Matrix mapping** (each Sample matrix written in a template, with the uniform matrix, its code and sub-matrix), **Stations** (each station of a campaign, with the labels templates use for it) and **Station mapping** (the station of rows of a template).
 
 ```bash
-dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx" --registry sample-registry.csv
+dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
 ```
 
 The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
@@ -229,7 +228,9 @@ The number, six digits, belongs to a **parent sample**, and its sub-samples shar
 2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth.
 3. A row without a Sample Code is a parent of its own.
 
-`--registry` gives the **sample registry**, a CSV file with the header `campaign,sample_tag,sample_code,number` and one line per row ever imported. A parent keeps the number the registry has for any of its rows (found by campaign, Sample Tag and the template's Sample Code), so importing a template again gives the same codes. A new parent gets the number after the largest in the registry, project-wide. Start with a file holding only the header. Keep it in one place for everyone who imports, as two copies would give the same numbers twice.
+The numbers are kept in the **sample registry**, [`data/sample-registry.csv`](../../data/sample-registry.csv), committed to this repository so that everyone who imports numbers from the same file. Its path is fixed, relative to where the importer runs: run it from the repository's root. It is a CSV file with the header `campaign,sample_tag,sample_code,number` and one line per row ever imported. A parent keeps the number the registry has for any of its rows (found by campaign, Sample Tag and the template's Sample Code), so importing a template again gives the same codes. A new parent gets the number after the largest in the registry, project-wide.
+
+**After each import, commit the registry** (and pull before importing), or two people's imports will give the same numbers. A missing registry stops the run, naming the file: restore it with git rather than starting a new one, which would give numbers already used again.
 
 The registry is read and checked with the index, before the password is asked for: a bad header, a number not from 1 to 999999, a line without campaign or Sample Tag and Code, or a line given two numbers stops the run. It is saved, replacing the file, after the CSV file and before the upload, so that every code uploaded is registered; a failed upload leaves numbers registered but unused, and importing the same rows again reuses them.
 
