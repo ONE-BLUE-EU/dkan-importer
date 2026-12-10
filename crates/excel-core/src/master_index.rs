@@ -22,7 +22,9 @@ pub const MATRIX_MAPPING_SHEET: &str = "Matrix mapping";
 pub const STATIONS_SHEET: &str = "Stations";
 pub const STATION_MAPPING_SHEET: &str = "Station mapping";
 
-/// The column of a Sample sheet with the matrix as the template writes it, normalised in place
+/// The column of a Sample sheet with the matrix as the template writes it, normalised in place.
+/// Found whatever its required marker: the templates and the Samples dictionary write
+/// "Sample matrix*".
 pub const SAMPLE_MATRIX_FIELD: &str = "Sample matrix";
 /// The name of the data dictionary field that receives the sub-matrix
 pub const SUB_MATRIX_FIELD_NAME: &str = "sub_matrix";
@@ -584,17 +586,21 @@ impl MasterIndex {
         rows: &mut Vec<ParsedExcelRow>,
         sub_matrix_field: &str,
     ) -> Result<MatrixNormalised, String> {
-        let Some(position) = headers.iter().position(|h| h == SAMPLE_MATRIX_FIELD) else {
+        let Some(position) = headers
+            .iter()
+            .position(|h| h.trim_end_matches('*').trim_end() == SAMPLE_MATRIX_FIELD)
+        else {
             return Err(format!(
                 "The sheet has no \"{SAMPLE_MATRIX_FIELD}\" column, needed to normalise it with the Master data index."
             ));
         };
+        let matrix_field = headers.get(position).cloned().unwrap_or_default();
         if !headers.iter().any(|h| h == sub_matrix_field) {
             headers.insert(position.saturating_add(1), sub_matrix_field.to_string());
         }
         let mut outcome = MatrixNormalised::default();
         rows.retain_mut(|(row_number, row)| {
-            let written = match row.get(SAMPLE_MATRIX_FIELD) {
+            let written = match row.get(&matrix_field) {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
                 Some(other) => Some(other.to_string()),
@@ -605,10 +611,7 @@ impl MasterIndex {
             };
             match self.matrix(&written) {
                 Some(MatrixEntry::Matrix(matrix)) => {
-                    row.insert(
-                        SAMPLE_MATRIX_FIELD.to_string(),
-                        Value::String(matrix.name.clone()),
-                    );
+                    row.insert(matrix_field.clone(), Value::String(matrix.name.clone()));
                     row.insert(
                         sub_matrix_field.to_string(),
                         matrix.submatrix.clone().map_or(Value::Null, Value::String),

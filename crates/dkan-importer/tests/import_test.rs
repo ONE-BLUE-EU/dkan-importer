@@ -1079,7 +1079,8 @@ fn index_dictionary(with_sub_matrix: bool) -> Value {
     let mut fields = vec![
         json!({"name": "sample_id", "title": "Sample ID", "type": "string",
                "constraints": {"required": true}}),
-        json!({"name": "sample_matrix", "title": "Sample matrix", "type": "string"}),
+        // As in the Samples dictionary: the asterisk marks it required
+        json!({"name": "sample_matrix", "title": "Sample matrix*", "type": "string"}),
     ];
     if with_sub_matrix {
         fields.push(json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}));
@@ -1088,7 +1089,8 @@ fn index_dictionary(with_sub_matrix: bool) -> Value {
 }
 
 fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
-    let mut sheet = vec![vec![Text("Sample ID"), Text("Sample matrix")]];
+    // As in the templates
+    let mut sheet = vec![vec![Text("Sample ID"), Text("Sample matrix *")]];
     sheet.extend(rows);
     test_workbook(&sheet)
 }

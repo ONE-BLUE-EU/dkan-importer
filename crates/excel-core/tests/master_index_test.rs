@@ -674,6 +674,26 @@ mod normalise_matrix {
         assert_eq!(outcome, MatrixNormalised::default());
     }
 
+    /// As the templates and the Samples dictionary write it: "Sample matrix*", required
+    #[test]
+    fn the_matrix_column_is_found_whatever_its_required_marker() {
+        let mut headers = vec!["Sample Tag".to_string(), "Sample matrix*".to_string()];
+        let mut matrix_row = Map::new();
+        matrix_row.insert("Sample Tag".to_string(), json!("A"));
+        matrix_row.insert("Sample matrix*".to_string(), json!("Bottom seawater"));
+        let mut rows = vec![(2, matrix_row)];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        assert_eq!(outcome.count(), 1);
+        assert_eq!(headers, vec!["Sample Tag", "Sample matrix*", SUB]);
+        assert_eq!(rows[0].1.get("Sample matrix*"), Some(&json!("Seawater")));
+        assert_eq!(rows[0].1.get("Sample matrix"), None);
+        assert_eq!(rows[0].1.get(SUB), Some(&json!("bottom")));
+    }
+
     #[test]
     fn a_sheet_without_a_sample_matrix_column_is_refused() {
         let mut headers = vec!["Sample Tag".to_string()];
