@@ -492,3 +492,128 @@ fn a_file_not_deleted_is_an_error_naming_it() {
 
     assert_eq!(message, "Failed to delete file old.csv: not found");
 }
+
+// The published distributions whose Sample codes are kept
+
+fn published_dataset(distributions: Value) -> Response {
+    response(
+        200,
+        &json!({"title": "Aegean", "distribution": distributions}).to_string(),
+    )
+}
+
+#[test]
+fn the_distributions_of_the_data_dictionary_are_downloaded_from_their_urls() {
+    let answer = published_dataset(json!([
+        {"title": "results.csv", "describedBy": "https://dkan.example/other",
+         "downloadURL": "https://dkan.example/files/results.csv"},
+        {"title": "sample.csv", "describedBy": DICTIONARY_URL,
+         "downloadURL": "https://dkan.example/files/sample.csv"},
+        {"describedBy": DICTIONARY_URL,
+         "downloadURL": "https://dkan.example:443/files/untitled.csv"},
+    ]));
+
+    let downloads = described_downloads(&base_url(), "ds-1", &answer, DICTIONARY_URL).unwrap();
+
+    let found: Vec<(&str, &str)> = downloads
+        .iter()
+        .map(|(name, url)| (name.as_str(), url.as_str()))
+        .collect();
+    let expected = vec![
+        ("sample.csv", "https://dkan.example/files/sample.csv"),
+        ("untitled.csv", "https://dkan.example/files/untitled.csv"),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_dataset_without_a_distribution_of_the_data_dictionary_has_nothing_to_download() {
+    for distributions in [json!([]), Value::Null] {
+        let answer = match distributions {
+            Value::Null => response(200, r#"{"title":"Aegean"}"#),
+            list => published_dataset(list),
+        };
+
+        let downloads = described_downloads(&base_url(), "ds-1", &answer, DICTIONARY_URL).unwrap();
+
+        assert_eq!(downloads, Vec::new());
+    }
+}
+
+/// The login is sent with the download, so only to the DKAN it is meant for
+#[test]
+fn a_download_url_off_the_dkan_site_is_refused() {
+    for url in [
+        "https://elsewhere.example/files/sample.csv",
+        "http://dkan.example/files/sample.csv",
+        "https://dkan.example:8443/files/sample.csv",
+        "not a url",
+    ] {
+        let answer = published_dataset(json!([
+            {"title": "sample.csv", "describedBy": DICTIONARY_URL, "downloadURL": url},
+        ]));
+
+        let message = described_downloads(&base_url(), "ds-1", &answer, DICTIONARY_URL)
+            .expect_err("the URL must be refused")
+            .to_string();
+
+        let expected = format!(
+            "The distribution \"sample.csv\" of the dataset ds-1 is downloaded from {url}, which is not on https://dkan.example, so its Sample codes are not read from it"
+        );
+        assert_eq!(message, expected);
+    }
+}
+
+#[test]
+fn a_distribution_of_the_data_dictionary_without_a_download_url_is_refused() {
+    let answer = published_dataset(json!([{"title": "sample.csv", "describedBy": DICTIONARY_URL}]));
+
+    let message = described_downloads(&base_url(), "ds-1", &answer, DICTIONARY_URL)
+        .expect_err("it must be refused")
+        .to_string();
+
+    let expected = "The distribution \"sample.csv\" of the dataset ds-1 has no download URL, so its Sample codes cannot be read";
+    assert_eq!(message, expected);
+}
+
+#[test]
+fn a_dataset_whose_distributions_cannot_be_read_is_refused() {
+    let cases = [
+        (
+            response(404, "no such dataset"),
+            "Failed to get dataset ds-1: no such dataset",
+        ),
+        (
+            response(200, r#"{"title":"Aegean","distribution":{}}"#),
+            "The dataset ds-1 has a \"distribution\" that is not a list",
+        ),
+    ];
+    for (answer, expected) in cases {
+        let message = described_downloads(&base_url(), "ds-1", &answer, DICTIONARY_URL)
+            .expect_err("the dataset must be refused")
+            .to_string();
+
+        assert_eq!(message, expected);
+    }
+}
+
+#[test]
+fn a_downloaded_distribution_is_the_body_of_a_successful_answer() {
+    let url = Url::parse("https://dkan.example/files/sample.csv").unwrap();
+
+    let csv = downloaded("sample.csv", &url, response(200, "sample_code\nA\n")).unwrap();
+
+    assert_eq!(csv, b"sample_code\nA\n");
+}
+
+#[test]
+fn a_failed_download_is_an_error_naming_the_file_and_status() {
+    let url = Url::parse("https://dkan.example/files/sample.csv").unwrap();
+
+    let message = downloaded("sample.csv", &url, response(404, ACCESS_DENIED_PAGE))
+        .expect_err("a 404 must be an error")
+        .to_string();
+
+    let expected = "Cannot download the published distribution \"sample.csv\" from https://dkan.example/files/sample.csv, to keep its Sample codes: HTTP 404 Not Found";
+    assert_eq!(message, expected);
+}

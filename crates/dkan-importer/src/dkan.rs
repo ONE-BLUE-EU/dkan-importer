@@ -87,6 +87,14 @@ pub struct DistributionAdded {
     pub previous_csv_filename: Option<String>,
 }
 
+/// The CSV file of a distribution of a dataset
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublishedCsv {
+    /// The distribution's title, or else the last segment of its download URL
+    pub file_name: String,
+    pub csv: Vec<u8>,
+}
+
 /// A CSV file uploaded, to add to a dataset as a distribution
 #[derive(Debug, Clone, Copy)]
 pub struct NewDistribution<'a> {
@@ -121,6 +129,15 @@ pub trait Dkan {
 
     /// Delete the uploaded file `file_name`
     fn delete_file(&self, file_name: &str) -> Result<()>;
+
+    /// The CSV file of each distribution of the dataset `dataset_id` that `data_dictionary_url`
+    /// describes: those [`Dkan::add_distribution`] would replace. Each is downloaded from this
+    /// DKAN only.
+    fn published_csvs(
+        &self,
+        dataset_id: &str,
+        data_dictionary_url: &str,
+    ) -> Result<Vec<PublishedCsv>>;
 }
 
 /// DKAN over HTTP, logged in as one user. The password is sent with each request and never
@@ -298,6 +315,24 @@ impl Dkan for HttpDkan {
         let response = self.send(self.delete_request(file_name)?)?;
         file_deleted(file_name, &response)
     }
+
+    fn published_csvs(
+        &self,
+        dataset_id: &str,
+        data_dictionary_url: &str,
+    ) -> Result<Vec<PublishedCsv>> {
+        let response = self.send(self.dataset_request(Method::GET, dataset_id).build()?)?;
+        let downloads =
+            described_downloads(&self.base_url, dataset_id, &response, data_dictionary_url)?;
+        let mut published = Vec::new();
+        for (file_name, url) in downloads {
+            // The URL is on this DKAN, which the login is already sent to
+            let response = self.send(self.authorised(Method::GET, url.clone()).build()?)?;
+            let csv = downloaded(&file_name, &url, response)?;
+            published.push(PublishedCsv { file_name, csv });
+        }
+        Ok(published)
+    }
 }
 
 /// `HTTP <status>`, followed by the importer's error and details when the body has them. Any other
@@ -420,18 +455,7 @@ fn dataset_with_distribution(
             distributions.push(distribution);
             continue;
         }
-        // Named by its title, or else by the last segment of its download URL
-        previous_csv_filename = distribution
-            .get("title")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                distribution
-                    .get("downloadURL")
-                    .and_then(Value::as_str)
-                    .and_then(|url| url.split('/').next_back())
-            })
-            .map(String::from)
-            .or(previous_csv_filename);
+        previous_csv_filename = distribution_name(&distribution).or(previous_csv_filename);
     }
     distributions.push(json!({
         "title": new.file_name,
@@ -452,6 +476,78 @@ fn dataset_with_distribution(
             previous_csv_filename,
         },
     ))
+}
+
+/// The name of `distribution`: its title, or else the last segment of its download URL
+fn distribution_name(distribution: &Value) -> Option<String> {
+    distribution
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            distribution
+                .get("downloadURL")
+                .and_then(Value::as_str)
+                .and_then(|url| url.split('/').next_back())
+        })
+        .map(String::from)
+}
+
+/// The name and download URL of each distribution of the dataset `dataset_id`, read from
+/// `response`, that `data_dictionary_url` describes. Refused when one has no download URL, or one
+/// that is not on `base_url`'s site (same scheme, host and port), which the login is not sent to.
+fn described_downloads(
+    base_url: &HttpsUrl,
+    dataset_id: &str,
+    response: &Response,
+    data_dictionary_url: &str,
+) -> Result<Vec<(String, Url)>> {
+    let (dataset, _) = dataset(dataset_id, response)?;
+    let empty = Vec::new();
+    let distributions = match dataset.get("distribution") {
+        None => &empty,
+        Some(Value::Array(distributions)) => distributions,
+        Some(_) => {
+            return Err(anyhow::anyhow!(
+                "The dataset {dataset_id} has a \"distribution\" that is not a list"
+            ));
+        }
+    };
+    let mut downloads = Vec::new();
+    for distribution in distributions {
+        if distribution.get("describedBy").and_then(Value::as_str) != Some(data_dictionary_url) {
+            continue;
+        }
+        let name = distribution_name(distribution).unwrap_or_default();
+        let Some(url) = distribution.get("downloadURL").and_then(Value::as_str) else {
+            return Err(anyhow::anyhow!(
+                "The distribution \"{name}\" of the dataset {dataset_id} has no download URL, so its Sample codes cannot be read"
+            ));
+        };
+        let site = &base_url.0;
+        let parsed = Url::parse(url).ok().filter(|parsed| {
+            parsed.scheme() == site.scheme()
+                && parsed.host_str() == site.host_str()
+                && parsed.port_or_known_default() == site.port_or_known_default()
+        });
+        let Some(parsed) = parsed else {
+            return Err(anyhow::anyhow!(
+                "The distribution \"{name}\" of the dataset {dataset_id} is downloaded from {url}, which is not on {base_url}, so its Sample codes are not read from it"
+            ));
+        };
+        downloads.push((name, parsed));
+    }
+    Ok(downloads)
+}
+
+/// The CSV file `file_name`, downloaded from `url`
+fn downloaded(file_name: &str, url: &Url, response: Response) -> Result<Vec<u8>> {
+    if !response.status.is_success() {
+        return Err(anyhow::anyhow!(
+            "Cannot download the published distribution \"{file_name}\" from {url}, to keep its Sample codes: {}",
+            describe_failure(response.status, &response.body)
+        ));
+    }
+    Ok(response.body.into_bytes())
 }
 
 /// Whether DKAN saved the dataset `dataset_id` with its new distribution

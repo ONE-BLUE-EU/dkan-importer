@@ -2,12 +2,15 @@
 //! it as a distribution of a dataset. Everything outside the importer, DKAN included, is reached
 //! through [`Environment`], so tests run whole imports against fakes.
 
-use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
+use crate::dkan::{Dkan, HttpsUrl, NewDistribution, PublishedCsv};
 use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
 use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
-use excel_core::sample_code::Registry;
+use excel_core::sample_code::{
+    CodeColumns, Publication, Registry, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME,
+    SOURCE_SAMPLE_CODE_FIELD_NAME,
+};
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -73,21 +76,15 @@ pub struct Import {
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
     /// The path of the Master data index, as given; see [`MasterIndex`]. With it, the Sample
-    /// codes are numbered with the registry at [`SAMPLE_REGISTRY_PATH`].
+    /// codes already given are read from the distribution the import replaces.
     pub index_file: Option<String>,
 }
-
-/// Where the sample registry is, relative to the directory the importer runs in: committed to
-/// this repository, so that everyone who imports numbers the Sample codes from the same file.
-/// See [`Registry`].
-pub const SAMPLE_REGISTRY_PATH: &str = "data/sample-registry.csv";
 
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
     type Dkan: Dkan;
 
-    /// The bytes of the file at `path`: the Excel file imported, the Master data index, or the
-    /// sample registry
+    /// The bytes of the Excel file at `path`: the file imported, or the Master data index
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>>;
 
     /// DKAN at `base_url`, logged in as `username`: asking for the password, unless it was given
@@ -95,9 +92,6 @@ pub trait Environment {
 
     /// Save `csv`, the CSV file uploaded, as `file_name`, beside the run log
     fn save_csv(&mut self, file_name: &str, csv: &[u8]) -> io::Result<()>;
-
-    /// Replace the sample registry at `path` ([`SAMPLE_REGISTRY_PATH`]) with `csv`
-    fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()>;
 
     /// Append `details` to the error log under `title`
     fn append_error_log(&mut self, title: &str, details: &str) -> io::Result<()>;
@@ -146,7 +140,6 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
     );
     if let Some(index_file) = &import.index_file {
         lines.push(format!("Master data index: {}", file_name(index_file)));
-        lines.push(format!("Sample registry: {SAMPLE_REGISTRY_PATH}"));
     }
     lines.extend([
         format!("Dataset Name: {dataset_name}"),
@@ -165,7 +158,7 @@ struct Reached<D> {
     dkan: D,
     workbook: Vec<u8>,
     /// When given
-    index: Option<(MasterIndex, Registry)>,
+    index: Option<MasterIndex>,
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
     data_dictionary: Result<DataDictionary>,
@@ -177,26 +170,26 @@ fn reach_dkan<E: Environment>(
 ) -> std::result::Result<Reached<E::Dkan>, Box<dyn std::error::Error>> {
     // Before asking for anything: the login is sent with basic auth
     let base_url: HttpsUrl = import.base_url.parse()?;
+    // The Sample codes of one sheet are numbered together
+    if import.index_file.is_some() && import.sheet_names.merged().is_some() {
+        return Err(
+            "--index normalises one Sample sheet: give --sheet-name once."
+                .to_string()
+                .into(),
+        );
+    }
     // Before asking for the password
     let workbook = environment
         .read_excel(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
-    // Also before asking for the password: a wrong index or registry stops the run
+    // Also before asking for the password: a wrong index stops the run
     let index = match &import.index_file {
         None => None,
         Some(path) => {
             let bytes = environment
                 .read_excel(path)
                 .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
-            let index = MasterIndex::parse(&bytes)?;
-            let path = SAMPLE_REGISTRY_PATH;
-            let bytes = environment.read_excel(path).map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => format!(
-                    "The sample registry \"{path}\" was not found, and --index needs it to number the Sample codes. It is committed to the importer's repository: run the importer from the repository's root, and restore the file with git if it is missing. Never start a new one: numbers already given would be given again."
-                ),
-                _ => format!("Cannot read the sample registry \"{path}\": {e}"),
-            })?;
-            Some((index, Registry::parse(&bytes)?))
+            Some(MasterIndex::parse(&bytes)?)
         }
     };
 
@@ -344,26 +337,51 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         data_dictionary,
         ..
     } = reached?;
-    if let Some((index, registry)) = &index {
+    if let Some(index) = &index {
         log.info(&format!("✅ {}", index.summary()))?;
-        log.info(&format!(
-            "✅ Sample registry: {} parent sample(s)",
-            registry.parents()
-        ))?;
     }
     let data_dictionary = data_dictionary?;
     let json_schema = data_dictionary.to_json_schema()?;
     let title_to_name_mapping =
         DataDictionary::create_title_to_name_mapping(&data_dictionary.fields)?;
     // Before reading the sheets: without these fields, normalised rows cannot be uploaded
-    let mut normalise = match index {
-        None => None,
-        Some((index, registry)) => Some(Normalise {
-            index,
-            registry,
-            sub_matrix: field_title(&title_to_name_mapping, SUB_MATRIX_FIELD_NAME)?,
-            station: field_title(&title_to_name_mapping, STATION_ID_FIELD_NAME)?,
-        }),
+    let normalise = match index {
+        None => {
+            // Replacing a numbered distribution without the index would lose its Sample codes
+            if title_to_name_mapping
+                .values()
+                .any(|name| name == SOURCE_SAMPLE_CODE_FIELD_NAME)
+            {
+                return Err(format!(
+                    "The data dictionary has the field \"{SOURCE_SAMPLE_CODE_FIELD_NAME}\", so the importer gives its rows their Sample codes with the Master data index: import with --index, or the Sample codes already published would be lost."
+                )
+                .into());
+            }
+            None
+        }
+        Some(index) => {
+            let titles = |name| field_title(&title_to_name_mapping, name);
+            let (sub_matrix, station) = (
+                titles(SUB_MATRIX_FIELD_NAME)?,
+                titles(STATION_ID_FIELD_NAME)?,
+            );
+            let (sample_code, sample_tag, source_sample_code) = (
+                titles(SAMPLE_CODE_FIELD_NAME)?,
+                titles(SAMPLE_TAG_FIELD_NAME)?,
+                titles(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
+            );
+            let published = dkan.published_csvs(&import.dataset_id, &data_dictionary.url)?;
+            let registry = published_registry(&published, log)?;
+            Some(Normalise {
+                index,
+                registry,
+                sub_matrix,
+                station,
+                sample_code,
+                sample_tag,
+                source_sample_code,
+            })
+        }
     };
 
     let merged = import.sheet_names.merged();
@@ -382,7 +400,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
         let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
-        if let Some(normalise) = &mut normalise {
+        if let Some(normalise) = &normalise {
             let matrix = validator.normalise_matrix(&normalise.index, &normalise.sub_matrix)?;
             log.info(&format!(
                 "✅ Sample matrix normalised with the Master data index in {} row(s)",
@@ -395,13 +413,16 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 &normalise.station,
             )?;
             log.info(&stations.line())?;
-            let codes = validator.assign_sample_codes(
-                &matrix,
-                &stations,
-                &normalise.sub_matrix,
-                &mut normalise.registry,
-            )?;
+            let columns = CodeColumns {
+                sample_code: &normalise.sample_code,
+                sample_tag: &normalise.sample_tag,
+                source_sample_code: &normalise.source_sample_code,
+                sub_matrix: &normalise.sub_matrix,
+            };
+            let codes =
+                validator.assign_sample_codes(&matrix, &stations, columns, &normalise.registry)?;
             log.info(&codes.line())?;
+            log.notes(&codes.notes())?;
         }
         sheets.push(validator);
     }
@@ -448,21 +469,6 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         .save_csv(&import.csv_file_name, &csv)
         .map_err(|e| format!("Cannot save the CSV file \"{}\": {e}", import.csv_file_name))?;
     *progress = Progress::CsvGenerated { rows };
-    // Also before the upload: the codes uploaded must be in the registry, or a later import could
-    // give their numbers again. A failed upload leaves numbers registered but unused, and the
-    // next import of the same rows gets the same numbers.
-    if let Some(normalise) = &normalise {
-        let registry = normalise.registry.to_csv()?;
-        environment
-            .save_registry(SAMPLE_REGISTRY_PATH, &registry)
-            .map_err(|e| {
-                format!("Cannot save the sample registry \"{SAMPLE_REGISTRY_PATH}\": {e}")
-            })?;
-        log.info(&format!(
-            "✅ Sample registry saved: {SAMPLE_REGISTRY_PATH} ({} parent sample(s)). Commit it with git.",
-            normalise.registry.parents()
-        ))?;
-    }
 
     let file_url = dkan.upload_csv(&import.csv_file_name, csv)?;
     *progress = Progress::Uploaded {
@@ -496,14 +502,41 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     Ok(())
 }
 
-/// What normalising the rows with the Master data index needs: the index, the registry the
-/// Sample codes are numbered with, and the titles of the data dictionary fields receiving the
-/// sub-matrix and the station
+/// What normalising the rows with the Master data index needs: the index, the Sample codes
+/// already published, and the titles of the data dictionary fields it fills in
 struct Normalise {
     index: MasterIndex,
     registry: Registry,
     sub_matrix: String,
     station: String,
+    sample_code: String,
+    sample_tag: String,
+    source_sample_code: String,
+}
+
+/// The Sample codes of the distributions the import replaces, `published`, each logged
+fn published_registry<L: Write, O: Write, R: Write>(
+    published: &[PublishedCsv],
+    log: &mut RunLog<L, O, R>,
+) -> std::result::Result<Registry, Box<dyn std::error::Error>> {
+    let mut registry = Registry::default();
+    if published.is_empty() {
+        log.info("✅ The dataset has no distribution of this data dictionary yet: every parent sample gets a new Sample code")?;
+    }
+    for file in published {
+        let line = match registry.add_published(&file.file_name, &file.csv)? {
+            Publication::Numbered { rows } => format!(
+                "✅ Sample codes kept from the published distribution \"{}\": {rows} row(s)",
+                file.file_name
+            ),
+            Publication::NotNumbered => format!(
+                "✅ The published distribution \"{}\" was imported without the Master data index, so it has no Sample codes to keep: every parent sample gets a new one",
+                file.file_name
+            ),
+        };
+        log.info(&line)?;
+    }
+    Ok(registry)
 }
 
 /// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused

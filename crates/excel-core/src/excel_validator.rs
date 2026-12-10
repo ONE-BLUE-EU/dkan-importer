@@ -1596,22 +1596,22 @@ impl ExcelValidator {
         Ok(outcome)
     }
 
-    /// Give the rows their new Sample code, numbering their parent samples with `registry`; see
-    /// [`crate::sample_code::assign_sample_codes`]. What stops the run is reported once the rows
-    /// are validated.
+    /// Give the rows their new Sample code, keeping the codes `registry` has from the published
+    /// distribution; see [`crate::sample_code::assign_sample_codes`]. What stops the run is
+    /// reported once the rows are validated.
     pub fn assign_sample_codes(
         &mut self,
         matrix: &crate::master_index::MatrixNormalised,
         stations: &crate::master_index::StationsAssigned,
-        sub_matrix_field: &str,
-        registry: &mut crate::sample_code::Registry,
+        columns: crate::sample_code::CodeColumns<'_>,
+        registry: &crate::sample_code::Registry,
     ) -> std::result::Result<crate::sample_code::SampleCodes, String> {
         let outcome = crate::sample_code::assign_sample_codes(
-            &self.headers,
+            &mut self.headers,
             &mut self.rows,
             &matrix.matrix_codes,
             &stations.stations,
-            sub_matrix_field,
+            columns,
             registry,
         )?;
         if let Some(problem) = outcome.problem() {

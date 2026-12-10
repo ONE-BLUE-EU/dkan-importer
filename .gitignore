@@ -1,7 +1,5 @@
 /target
-# Templates and the index stay out of git; the sample registry is shared through it
-/data/*
-!/data/sample-registry.csv
+data/
 *.run.log
 *.error.log
 *.run.txt

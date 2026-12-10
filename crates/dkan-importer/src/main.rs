@@ -229,12 +229,10 @@ struct Args {
     /// code>_<number>. Rows with the same Sample Code are one parent sample, sharing the
     /// number; so are rows with different Sample Codes but the same station, matrix,
     /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
-    /// Sample Code is a parent of its own. The numbers are kept in the sample registry,
-    /// data/sample-registry.csv in the importer's repository, so run the importer from the
-    /// repository's root: a missing registry stops the run. A parent keeps the number the
-    /// registry has for any of its rows (by campaign, Sample Tag and the template's Sample
-    /// Code); a new parent gets the number after the largest. The registry is saved before
-    /// the upload; commit it afterwards.
+    /// Sample Code is a parent of its own. The template's Sample Code is kept in the field
+    /// "source_sample_code". The codes already given are read from the distribution the
+    /// import replaces, so importing a template again gives the same codes; a new parent
+    /// gets the number after the largest with the same prefix. Only one --sheet-name.
     ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
@@ -334,13 +332,6 @@ impl Environment for Terminal {
 
     fn save_csv(&mut self, file_name: &str, csv: &[u8]) -> io::Result<()> {
         std::fs::write(file_name, csv)
-    }
-
-    /// Written beside it first, then renamed over it, so that a failed write leaves it whole
-    fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()> {
-        let temporary = format!("{path}.new");
-        std::fs::write(&temporary, csv)?;
-        std::fs::rename(&temporary, path)
     }
 
     fn append_error_log(&mut self, title: &str, details: &str) -> io::Result<()> {

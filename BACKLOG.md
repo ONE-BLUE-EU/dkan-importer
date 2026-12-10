@@ -69,13 +69,19 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
   Stations sheet's coordinates don't block the import. They should still be fixed: ST01 of ESP25
   (Stations row 67) has longitude 8.99455 and extent 1,122 km, an average that includes the
   `15.727E` typo; it should be 2.2621. 29 stations are flagged `coordinate_extent_over_5_km_review`.
-- **The sample number registry is `data/sample-registry.csv`, committed to this repository**
-  (decided 2026-12-10). The path is fixed: `--index` reads it, and a missing file stops the run
-  naming it. `.gitignore` keeps the rest of `data/` out of git. One line per row imported, `campaign,sample_tag,sample_code,number`, so that a parent
-  keeps its number when a template is imported again. **One counter for the whole project.** It is
-  saved **before** the upload, not after: a code uploaded but not registered could be given again,
-  while a number registered but unused after a failed upload is only a gap, reused when the same
-  rows are imported again. Whoever imports commits the registry afterwards, and pulls before.
+- **DKAN is the registry of Sample codes** (decided 2026-12-10, replacing a CSV registry committed
+  to git, which needed a commit after every import to number correctly). The importer reads the
+  codes from the CSV file of the distribution it replaces; each row keeps the template's code in a
+  new dictionary field, `source_sample_code`, to be found again. **Numbers are unique per prefix**
+  (case study, campaign, station, matrix code), not project-wide: each campaign comes from one
+  template, so imports never compete for numbers. Idempotent: the same template uploads the same
+  codes. Changes (station or matrix changed, parents merged or split) are resolved in sheet order
+  and logged, not refused, as no one can edit published codes. **Known limit:** codes of rows
+  removed from a template go with the old distribution, and a later import may give their numbers
+  to new samples of the same prefix; the run log lists them.
+- [ ] **Add `source_sample_code` to the live Samples data dictionary** (title "Source Sample Code",
+  after `sample_code`) before importing a Sample sheet with `--index` on the live site. Done on
+  the local site.
 - **The sub-matrix goes into a new `sub_matrix` field** in the DKAN data dictionary, so the front
   end can filter on it. Taken from the `submatrix` column of Matrix mapping. The same dictionary
   change updates the allowed Matrix values to the new ones (Seawater, Sediment, Sea ice, Biota, Snow).

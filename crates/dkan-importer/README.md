@@ -59,7 +59,7 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
-- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. Needs the sample registry, `data/sample-registry.csv`, so run from the repository's root. See [Master data index](#master-data-index)
+- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised and gives them their new Sample code. Only one `--sheet-name`. See [Master data index](#master-data-index)
 
 ### Unpivoting a wide sheet
 
@@ -228,13 +228,17 @@ The number, six digits, belongs to a **parent sample**, and its sub-samples shar
 2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth.
 3. A row without a Sample Code is a parent of its own.
 
-The numbers are kept in the **sample registry**, [`data/sample-registry.csv`](../../data/sample-registry.csv), committed to this repository so that everyone who imports numbers from the same file. Its path is fixed, relative to where the importer runs: run it from the repository's root. It is a CSV file with the header `campaign,sample_tag,sample_code,number` and one line per row ever imported. A parent keeps the number the registry has for any of its rows (found by campaign, Sample Tag and the template's Sample Code), so importing a template again gives the same codes. A new parent gets the number after the largest in the registry, project-wide.
+The number is unique among the codes with the same prefix (case study, campaign, station and matrix code), and each campaign comes from one template, so imports of different templates never compete for numbers.
 
-**After each import, commit the registry** (and pull before importing), or two people's imports will give the same numbers. A missing registry stops the run, naming the file: restore it with git rather than starting a new one, which would give numbers already used again.
+**DKAN keeps the codes given.** Before reading the sheet, the importer downloads the CSV file of the dataset's distribution that this import replaces (the one the data dictionary describes). Each of its rows has its code, and the template's own Sample Code in the field `source_sample_code`. A row of the sheet with the same Sample Tag and template Sample Code keeps that code, so importing a template again uploads the same codes; nothing is stored anywhere else. A new parent gets the number after the largest published with its prefix. The data dictionary must have the fields `sample_code`, `sample_tag` and `source_sample_code`.
 
-The registry is read and checked with the index, before the password is asked for: a bad header, a number not from 1 to 999999, a line without campaign or Sample Tag and Code, or a line given two numbers stops the run. It is saved, replacing the file, after the CSV file and before the upload, so that every code uploaded is registered; a failed upload leaves numbers registered but unused, and importing the same rows again reuses them.
+- A dataset with no such distribution yet, or one imported before the index was used (it has no `source_sample_code` column), gives every parent a new code, and the run log says so.
+- A published distribution that cannot be used stops the run before the sheet is read: a code that is not one the importer gives, a row without Sample Tag and source Sample Code, or a row with two codes. So does a distribution that cannot be downloaded, or whose download URL is not on the DKAN given with `--base-url` (the login is sent only there).
+- Without `--index`, a data dictionary with the field `source_sample_code` stops the run: replacing the distribution would lose its codes.
 
-These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; one parent that the registry has under two numbers; two parents the registry gives one number (for example after a template's depths were corrected); a row with neither Sample Tag nor Sample Code; a station without a campaign; no number left.
+**Codes that change** are listed in the run log with a ⚠ and the reason, decided in sheet order so that the same sheet always gives the same codes: a parent whose station or matrix changed in the index gets a code of its new prefix; a parent whose rows had several codes (for example after a depth was corrected) keeps the smallest; a code whose rows are now several parents stays with the first. Codes published before that no row has now are listed too: they go with the old distribution, and a later import may give their numbers to new samples.
+
+These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; a row with neither Sample Tag nor Sample Code; a station without a campaign; no number left.
 
 ### Merging several sheets
 
