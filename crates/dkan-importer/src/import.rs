@@ -2,14 +2,13 @@
 //! it as a distribution of a dataset. Everything outside the importer, DKAN included, is reached
 //! through [`Environment`], so tests run whole imports against fakes.
 
-use crate::dkan::{Dkan, HttpsUrl, NewDistribution, PublishedCsv};
+use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
 use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
 use excel_core::sample_code::{
-    CodeColumns, Publication, Registry, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME,
-    SOURCE_SAMPLE_CODE_FIELD_NAME,
+    CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
 };
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::{HashMap, HashSet};
@@ -75,8 +74,7 @@ pub struct Import {
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
-    /// The path of the Master data index, as given; see [`MasterIndex`]. With it, the Sample
-    /// codes already given are read from the distribution the import replaces.
+    /// The path of the Master data index, as given; see [`MasterIndex`]
     pub index_file: Option<String>,
 }
 
@@ -346,19 +344,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         DataDictionary::create_title_to_name_mapping(&data_dictionary.fields)?;
     // Before reading the sheets: without these fields, normalised rows cannot be uploaded
     let normalise = match index {
-        None => {
-            // Replacing a numbered distribution without the index would lose its Sample codes
-            if title_to_name_mapping
-                .values()
-                .any(|name| name == SOURCE_SAMPLE_CODE_FIELD_NAME)
-            {
-                return Err(format!(
-                    "The data dictionary has the field \"{SOURCE_SAMPLE_CODE_FIELD_NAME}\", so the importer gives its rows their Sample codes with the Master data index: import with --index, or the Sample codes already published would be lost."
-                )
-                .into());
-            }
-            None
-        }
+        None => None,
         Some(index) => {
             let titles = |name| field_title(&title_to_name_mapping, name);
             let (sub_matrix, station) = (
@@ -370,11 +356,8 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 titles(SAMPLE_TAG_FIELD_NAME)?,
                 titles(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
             );
-            let published = dkan.published_csvs(&import.dataset_id, &data_dictionary.url)?;
-            let registry = published_registry(&published, log)?;
             Some(Normalise {
                 index,
-                registry,
                 sub_matrix,
                 station,
                 sample_code,
@@ -419,10 +402,8 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 source_sample_code: &normalise.source_sample_code,
                 sub_matrix: &normalise.sub_matrix,
             };
-            let codes =
-                validator.assign_sample_codes(&matrix, &stations, columns, &normalise.registry)?;
+            let codes = validator.assign_sample_codes(&matrix, &stations, columns)?;
             log.info(&codes.line())?;
-            log.notes(&codes.notes())?;
         }
         sheets.push(validator);
     }
@@ -502,41 +483,15 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     Ok(())
 }
 
-/// What normalising the rows with the Master data index needs: the index, the Sample codes
-/// already published, and the titles of the data dictionary fields it fills in
+/// What normalising the rows with the Master data index needs: the index, and the titles of the
+/// data dictionary fields it fills in
 struct Normalise {
     index: MasterIndex,
-    registry: Registry,
     sub_matrix: String,
     station: String,
     sample_code: String,
     sample_tag: String,
     source_sample_code: String,
-}
-
-/// The Sample codes of the distributions the import replaces, `published`, each logged
-fn published_registry<L: Write, O: Write, R: Write>(
-    published: &[PublishedCsv],
-    log: &mut RunLog<L, O, R>,
-) -> std::result::Result<Registry, Box<dyn std::error::Error>> {
-    let mut registry = Registry::default();
-    if published.is_empty() {
-        log.info("✅ The dataset has no distribution of this data dictionary yet: every parent sample gets a new Sample code")?;
-    }
-    for file in published {
-        let line = match registry.add_published(&file.file_name, &file.csv)? {
-            Publication::Numbered { rows } => format!(
-                "✅ Sample codes kept from the published distribution \"{}\": {rows} row(s)",
-                file.file_name
-            ),
-            Publication::NotNumbered => format!(
-                "✅ The published distribution \"{}\" was imported without the Master data index, so it has no Sample codes to keep: every parent sample gets a new one",
-                file.file_name
-            ),
-        };
-        log.info(&line)?;
-    }
-    Ok(registry)
 }
 
 /// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused

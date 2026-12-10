@@ -230,9 +230,9 @@ struct Args {
     /// number; so are rows with different Sample Codes but the same station, matrix,
     /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
     /// Sample Code is a parent of its own. The template's Sample Code is kept in the field
-    /// "source_sample_code". The codes already given are read from the distribution the
-    /// import replaces, so importing a template again gives the same codes; a new parent
-    /// gets the number after the largest with the same prefix. Only one --sheet-name.
+    /// "source_sample_code". The parents of each station and matrix are numbered from 1 in
+    /// sheet order, so the same sheet always gives the same codes, and a corrected sheet may
+    /// renumber them: import its samples and results again together. Only one --sheet-name.
     ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"

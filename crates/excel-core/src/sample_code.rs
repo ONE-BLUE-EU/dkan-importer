@@ -2,10 +2,11 @@
 //! as `ONE-BLUE_C01_ESP25_ST01_SW_000001`. The number belongs to a parent sample and is shared by
 //! its sub-samples; it is unique among the codes with the same prefix (everything before it).
 //!
-//! The codes already given are those of the Sample distribution the import replaces: DKAN is the
-//! [`Registry`]. Each row published keeps its template's Sample Code in the field
-//! [`SOURCE_SAMPLE_CODE_FIELD_NAME`], so that importing the template again finds each row's code:
-//! the same template always gives the same codes.
+//! The codes are made from the sheet alone, numbering the parents of each prefix 1, 2, 3... in
+//! sheet order, so the same sheet and Master data index always give the same codes. A sheet that
+//! changes may renumber its parents: the Excel file is the source, and its samples and results are
+//! imported again together. Each row keeps its template's Sample Code in the field
+//! [`SOURCE_SAMPLE_CODE_FIELD_NAME`]: with the Sample Tag, it is what results are matched by.
 //!
 //! Which rows are one parent sample:
 //! 1. rows with the same Sample Code as the template writes it are one parent;
@@ -36,180 +37,8 @@ const PARENT_FIELDS: [&str; 4] = [
 pub const MAX_NUMBER: u32 = 999_999;
 const CODE_START: &str = "ONE-BLUE";
 
-/// A Sample code the importer gives: its prefix and a number from 1 to [`MAX_NUMBER`]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SampleCode {
-    prefix: String,
-    number: u32,
-}
-
-impl SampleCode {
-    fn new(prefix: String, number: u32) -> Option<SampleCode> {
-        (1..=MAX_NUMBER)
-            .contains(&number)
-            .then_some(SampleCode { prefix, number })
-    }
-
-    /// `ONE-BLUE_<case study>_<campaign>_<station>_<matrix code>_<six digits>`, none blank; the
-    /// station may hold `_`
-    pub fn parse(code: &str) -> Option<SampleCode> {
-        let (prefix, digits) = code.rsplit_once('_')?;
-        let segments: Vec<&str> = prefix.split('_').collect();
-        let well_formed = digits.len() == 6
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && segments.len() >= 5
-            && segments.first() == Some(&CODE_START)
-            && segments.iter().all(|s| !s.is_empty() && s.trim() == *s);
-        if !well_formed {
-            return None;
-        }
-        SampleCode::new(prefix.to_string(), digits.parse().ok()?)
-    }
-
-    pub fn prefix(&self) -> &str {
-        &self.prefix
-    }
-
-    pub fn number(&self) -> u32 {
-        self.number
-    }
-}
-
-impl std::fmt::Display for SampleCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}_{:06}", self.prefix, self.number)
-    }
-}
-
-/// A row of a template as published: the data owners keep the pair of Sample Tag and Sample Code
-/// unique within a template. Both as [`key_text`] gives them.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RegistryKey {
-    pub sample_tag: String,
-    /// As the template writes it; empty when it has none
-    pub source_sample_code: String,
-}
-
-/// What a published Sample distribution held; see [`Registry::add_published`]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Publication {
-    /// Imported with the Master data index: its rows' codes are kept
-    Numbered { rows: usize },
-    /// Imported before the Master data index was used: it has no column
-    /// [`SOURCE_SAMPLE_CODE_FIELD_NAME`], so no Sample code has been given to its rows yet
-    NotNumbered,
-}
-
-/// The Sample code of each row already published
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Registry {
-    codes: BTreeMap<RegistryKey, SampleCode>,
-}
-
-impl Registry {
-    /// Add the codes of the published Sample distribution `file_name`, whose CSV file is `csv`,
-    /// columns named as in the data dictionary. Refused, listing every problem, when it has the
-    /// column [`SOURCE_SAMPLE_CODE_FIELD_NAME`] but not [`SAMPLE_TAG_FIELD_NAME`] or
-    /// [`SAMPLE_CODE_FIELD_NAME`], a row has neither Sample Tag nor source Sample Code, a Sample
-    /// code is not one the importer gives, or a row has another code here or in a file added
-    /// before. Nothing is added when refused.
-    pub fn add_published(&mut self, file_name: &str, csv: &[u8]) -> Result<Publication, String> {
-        let refused = |problems: &[String]| {
-            format!(
-                "The published Sample distribution \"{file_name}\" cannot be used to keep its Sample codes:\n  {}",
-                problems.join("\n  ")
-            )
-        };
-        let mut reader = csv::ReaderBuilder::new().from_reader(csv);
-        let header = reader
-            .headers()
-            .map_err(|e| refused(&[format!("it is not a CSV file: {e}")]))?
-            .clone();
-        let position = |name: &str| header.iter().position(|h| h == name);
-        let Some(source) = position(SOURCE_SAMPLE_CODE_FIELD_NAME) else {
-            return Ok(Publication::NotNumbered);
-        };
-        let (Some(tag), Some(code)) = (
-            position(SAMPLE_TAG_FIELD_NAME),
-            position(SAMPLE_CODE_FIELD_NAME),
-        ) else {
-            return Err(refused(&[format!(
-                "it has the column {SOURCE_SAMPLE_CODE_FIELD_NAME} but not both {SAMPLE_TAG_FIELD_NAME} and {SAMPLE_CODE_FIELD_NAME}"
-            )]));
-        };
-        let mut added: BTreeMap<RegistryKey, SampleCode> = BTreeMap::new();
-        let mut problems = Vec::new();
-        let mut rows = 0_usize;
-        for (record, line) in reader.records().zip(2_usize..) {
-            let record = match record {
-                Ok(record) => record,
-                Err(e) => {
-                    problems.push(format!("line {line}: {e}"));
-                    continue;
-                }
-            };
-            rows = rows.saturating_add(1);
-            let field = |i: usize| record.get(i).unwrap_or_default();
-            let key = RegistryKey {
-                sample_tag: key_text(field(tag)),
-                source_sample_code: key_text(field(source)),
-            };
-            if key.sample_tag.is_empty() && key.source_sample_code.is_empty() {
-                problems.push(format!(
-                    "line {line}: no Sample Tag and no source Sample Code"
-                ));
-                continue;
-            }
-            let Some(sample_code) = SampleCode::parse(field(code)) else {
-                problems.push(format!(
-                    "line {line}: \"{}\" is not a Sample code the importer gives",
-                    field(code)
-                ));
-                continue;
-            };
-            let first = added
-                .get(&key)
-                .or_else(|| self.codes.get(&key))
-                .filter(|first| **first != sample_code);
-            if let Some(first) = first {
-                problems.push(format!(
-                    "line {line}: Sample Tag \"{}\" with source Sample Code \"{}\" has the codes {first} and {sample_code}",
-                    key.sample_tag, key.source_sample_code
-                ));
-                continue;
-            }
-            added.insert(key, sample_code);
-        }
-        if !problems.is_empty() {
-            return Err(refused(&problems));
-        }
-        self.codes.extend(added);
-        Ok(Publication::Numbered { rows })
-    }
-
-    /// The code published for `key`, if any
-    pub fn code(&self, key: &RegistryKey) -> Option<&SampleCode> {
-        self.codes.get(key)
-    }
-
-    /// How many different codes are published
-    pub fn parents(&self) -> usize {
-        self.codes.values().collect::<BTreeSet<_>>().len()
-    }
-
-    /// The largest number published for each prefix
-    fn largest_numbers(&self) -> HashMap<String, u32> {
-        let mut largest: HashMap<String, u32> = HashMap::new();
-        for code in self.codes.values() {
-            let entry = largest.entry(code.prefix().to_string()).or_default();
-            *entry = (*entry).max(code.number());
-        }
-        largest
-    }
-}
-
-/// A Sample Tag or Sample Code compared: trimmed, and a whole number written with decimals, as
-/// Excel stores codes such as 24019001, without them
+/// A Sample Tag or Sample Code compared or kept: trimmed, and a whole number written with
+/// decimals, as Excel stores codes such as 24019001, without them
 pub fn key_text(text: &str) -> String {
     let text = text.trim();
     match text.parse::<f64>() {
@@ -220,7 +49,7 @@ pub fn key_text(text: &str) -> String {
     }
 }
 
-/// A cell compared or published, as [`key_text`]; empty when blank
+/// A cell compared or kept, as [`key_text`]; empty when blank
 fn cell_text(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
@@ -246,12 +75,6 @@ pub struct SampleCodes {
     pub rows: usize,
     /// Their parent samples
     pub parents: usize,
-    /// The parent samples keeping a code published before
-    pub kept: usize,
-    /// Codes published before that their rows no longer have, each line saying why
-    pub changed: Vec<String>,
-    /// Codes published before that no row of the sheet has now
-    pub withdrawn: Vec<String>,
     /// What stops the run, each naming its rows
     pub problems: Vec<String>,
 }
@@ -260,25 +83,9 @@ impl SampleCodes {
     /// For the run log
     pub fn line(&self) -> String {
         format!(
-            "✅ Sample code given to {} row(s), in {} parent sample(s): {} kept from the published distribution, {} new",
-            self.rows,
-            self.parents,
-            self.kept,
-            self.parents.saturating_sub(self.kept)
+            "✅ Sample code given to {} row(s), in {} parent sample(s)",
+            self.rows, self.parents
         )
-    }
-
-    /// Lines under [`Self::line`] for codes published before that change or go
-    pub fn notes(&self) -> Vec<String> {
-        let mut notes: Vec<String> = self.changed.iter().map(|c| format!("  ⚠ {c}")).collect();
-        if !self.withdrawn.is_empty() {
-            notes.push(format!(
-                "  ⚠ {} code(s) published before are no longer in the sheet and go with the old distribution; a later import may give their numbers to new samples: {}",
-                self.withdrawn.len(),
-                self.withdrawn.join(", ")
-            ));
-        }
-        notes
     }
 
     /// What stops the run, if anything
@@ -306,7 +113,8 @@ struct Candidate<'a> {
     station: &'a Station,
     campaign: &'a str,
     matrix_code: &'a str,
-    key: RegistryKey,
+    /// As the template writes it, as [`key_text`] gives it; empty when it has none
+    source_code: String,
     /// What tells its parent sample apart from others of the same station and matrix
     parent_fields: Vec<String>,
 }
@@ -338,25 +146,31 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
 /// number) its new Sample code in the column `columns.sample_code`, and the template's Sample Code
 /// in `columns.source_sample_code`, added after it when `headers` lacks it.
 ///
-/// Rows are grouped into parent samples by the rule in the module's documentation. A parent keeps
-/// the code `registry` has for its rows when that code has the parent's prefix; otherwise it gets
-/// the number after the largest published or given for its prefix. Codes published before that
-/// change are listed in [`SampleCodes::changed`], decided in sheet order so that the same sheet
-/// always gives the same codes:
-/// - a parent whose station or matrix changed gets a new code;
-/// - a parent whose rows had several codes keeps the smallest;
-/// - a code whose rows are now several parents stays with the first of them.
-///
-/// Nothing is written when there are problems: rows sharing a Sample Code with different
-/// stations or matrices, a row without Sample Tag or Sample Code, a station without a campaign,
-/// no number left. Refused when the rows have no Sample Code or Sample Tag column.
+/// Rows are grouped into parent samples by the rule in the module's documentation, and the parents
+/// of each prefix are numbered from 1 in sheet order. Nothing is written when there are problems:
+/// rows sharing a Sample Code with different stations or matrices, a row without Sample Tag or
+/// Sample Code (its results could not be matched to it), a station without a campaign, more
+/// parents in a prefix than [`MAX_NUMBER`]. Refused when the rows have no Sample Code or Sample
+/// Tag column.
 pub fn assign_sample_codes(
     headers: &mut Vec<String>,
     rows: &mut [ParsedExcelRow],
     matrix_codes: &BTreeMap<usize, String>,
     stations: &BTreeMap<usize, Station>,
     columns: CodeColumns<'_>,
-    registry: &Registry,
+) -> Result<SampleCodes, String> {
+    assign_up_to(headers, rows, matrix_codes, stations, columns, MAX_NUMBER)
+}
+
+/// [`assign_sample_codes`] with `max_number` in place of [`MAX_NUMBER`], which no test sheet
+/// could reach
+fn assign_up_to(
+    headers: &mut Vec<String>,
+    rows: &mut [ParsedExcelRow],
+    matrix_codes: &BTreeMap<usize, String>,
+    stations: &BTreeMap<usize, Station>,
+    columns: CodeColumns<'_>,
+    max_number: u32,
 ) -> Result<SampleCodes, String> {
     let find = |field: &str| {
         column(headers, field)
@@ -386,11 +200,8 @@ pub fn assign_sample_codes(
             without_campaign.push(*row_number);
             continue;
         };
-        let key = RegistryKey {
-            sample_tag: cell_text(row.get(&tag_field)),
-            source_sample_code: cell_text(row.get(&code_field)),
-        };
-        if key.sample_tag.is_empty() && key.source_sample_code.is_empty() {
+        let source_code = cell_text(row.get(&code_field));
+        if source_code.is_empty() && cell_text(row.get(&tag_field)).is_empty() {
             unidentified.push(*row_number);
             continue;
         }
@@ -410,7 +221,7 @@ pub fn assign_sample_codes(
             station,
             campaign,
             matrix_code,
-            key,
+            source_code,
             parent_fields: fields,
         });
     }
@@ -422,7 +233,7 @@ pub fn assign_sample_codes(
     }
     if !unidentified.is_empty() {
         outcome.problems.push(format!(
-            "No Sample Tag and no Sample Code, so the row cannot be found again in a later import: row(s) {}",
+            "No Sample Tag and no Sample Code, so results could not be matched to the row: row(s) {}",
             row_list(&unidentified)
         ));
     }
@@ -432,13 +243,10 @@ pub fn assign_sample_codes(
     let mut first_by_code: HashMap<(&str, &str), usize> = HashMap::new();
     let mut first_by_fields: HashMap<(&str, &[String]), usize> = HashMap::new();
     for (i, candidate) in candidates.iter().enumerate() {
-        if candidate.key.source_sample_code.is_empty() {
+        if candidate.source_code.is_empty() {
             continue;
         }
-        let by_code = (
-            candidate.campaign,
-            candidate.key.source_sample_code.as_str(),
-        );
+        let by_code = (candidate.campaign, candidate.source_code.as_str());
         match first_by_code.get(&by_code) {
             Some(&first) => join(&mut parent, i, first),
             None => {
@@ -458,7 +266,7 @@ pub fn assign_sample_codes(
         let r = root(&mut parent, i);
         groups.entry(r).or_default().push(i);
     }
-    // In sheet order, so that the same sheet always gives the same codes
+    // Numbered in sheet order
     let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
     groups.sort_by_key(|members| members.first().copied());
 
@@ -469,9 +277,7 @@ pub fn assign_sample_codes(
             .collect();
         row_list(&rows)
     };
-    let mut largest = registry.largest_numbers();
-    let mut given: BTreeSet<SampleCode> = BTreeSet::new();
-    let mut seen: BTreeSet<&SampleCode> = BTreeSet::new();
+    let mut largest: HashMap<String, u32> = HashMap::new();
     let mut codes: HashMap<usize, String> = HashMap::new();
     for members in groups {
         let in_group: Vec<&Candidate> = members.iter().filter_map(|&i| candidates.get(i)).collect();
@@ -490,67 +296,23 @@ pub fn assign_sample_codes(
             "{CODE_START}_{}_{}_{}_{}",
             first.station.case_study, first.campaign, first.station.id, first.matrix_code
         );
-        let published: BTreeSet<&SampleCode> = in_group
-            .iter()
-            .filter_map(|c| registry.code(&c.key))
-            .collect();
-        seen.extend(published.iter().copied());
-        // The smallest code of the parent's prefix that no earlier parent kept
-        let kept = published
-            .iter()
-            .find(|code| code.prefix() == prefix && !given.contains(**code))
-            .map(|code| (*code).clone());
-        let code = match kept {
-            Some(code) => {
-                outcome.kept = outcome.kept.saturating_add(1);
-                code
-            }
-            None => {
-                let largest = largest.entry(prefix.clone()).or_default();
-                let next = largest
-                    .checked_add(1)
-                    .and_then(|n| SampleCode::new(prefix.clone(), n));
-                let Some(code) = next else {
-                    outcome.problems.push(format!(
-                        "No number is left for a new parent sample of {prefix} (the largest is {MAX_NUMBER}): row(s) {}",
-                        rows_of(&members)
-                    ));
-                    continue;
-                };
-                *largest = code.number();
-                code
-            }
-        };
-        for old in published.iter().filter(|old| ***old != code) {
-            let why = if old.prefix() != prefix {
-                "the parent's station or matrix changed"
-            } else if given.contains(*old) {
-                "its rows are now more than one parent sample, and an earlier one keeps it"
-            } else {
-                "its rows are now one parent sample with others, which keeps the smallest code"
-            };
-            outcome.changed.push(format!(
-                "{old} → {code}: {why}: row(s) {}",
+        let largest = largest.entry(prefix.clone()).or_default();
+        let Some(number) = largest.checked_add(1).filter(|n| *n <= max_number) else {
+            outcome.problems.push(format!(
+                "More than {max_number} parent samples of {prefix}, so no number is left: row(s) {}",
                 rows_of(&members)
             ));
-        }
+            continue;
+        };
+        *largest = number;
         for candidate in &in_group {
-            codes.insert(candidate.row, code.to_string());
+            codes.insert(candidate.row, format!("{prefix}_{number:06}"));
         }
         outcome.parents = outcome.parents.saturating_add(1);
-        given.insert(code);
     }
     if !outcome.problems.is_empty() {
         return Ok(outcome);
     }
-    outcome.withdrawn = registry
-        .codes
-        .values()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter(|code| !seen.contains(code))
-        .map(ToString::to_string)
-        .collect();
 
     if !headers.iter().any(|h| h == columns.source_sample_code) {
         headers.insert(
@@ -574,4 +336,57 @@ pub fn assign_sample_codes(
         }
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Map, json};
+
+    #[test]
+    fn more_parents_than_numbers_stops_the_run_and_changes_nothing() {
+        // At different depths: two parents
+        let row = |number: usize, code: &str, depth: f64| {
+            let mut row = Map::new();
+            row.insert("Sample Code".to_string(), json!(code));
+            row.insert("Sample Tag".to_string(), json!(code));
+            row.insert("Depth (m)".to_string(), json!(depth));
+            (number, row)
+        };
+        let mut rows = vec![row(2, "A", 5.0), row(3, "B", 47.6)];
+        let before = rows.clone();
+        let station = Station {
+            id: "ST01".to_string(),
+            case_study: "C01".to_string(),
+            campaign: Some("ESP25".to_string()),
+            labels: Vec::new(),
+        };
+        let matrix_codes = BTreeMap::from([(2, "SW".to_string()), (3, "SW".to_string())]);
+        let stations = BTreeMap::from([(2, station.clone()), (3, station)]);
+        let columns = CodeColumns {
+            sample_code: "Sample Code",
+            sample_tag: "Sample Tag",
+            source_sample_code: "Source Sample Code",
+            sub_matrix: "Sub matrix",
+        };
+        let mut headers = vec![
+            "Sample Code".to_string(),
+            "Sample Tag".to_string(),
+            "Depth (m)".to_string(),
+        ];
+
+        let outcome = assign_up_to(
+            &mut headers,
+            &mut rows,
+            &matrix_codes,
+            &stations,
+            columns,
+            1,
+        )
+        .unwrap();
+
+        let expected = "More than 1 parent samples of ONE-BLUE_C01_ESP25_ST01_SW, so no number is left: row(s) 3";
+        assert_eq!(outcome.problems, vec![expected.to_string()]);
+        assert_eq!(rows, before);
+    }
 }

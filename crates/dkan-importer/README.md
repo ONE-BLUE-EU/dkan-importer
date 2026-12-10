@@ -230,15 +230,9 @@ The number, six digits, belongs to a **parent sample**, and its sub-samples shar
 
 The number is unique among the codes with the same prefix (case study, campaign, station and matrix code), and each campaign comes from one template, so imports of different templates never compete for numbers.
 
-**DKAN keeps the codes given.** Before reading the sheet, the importer downloads the CSV file of the dataset's distribution that this import replaces (the one the data dictionary describes). Each of its rows has its code, and the template's own Sample Code in the field `source_sample_code`. A row of the sheet with the same Sample Tag and template Sample Code keeps that code, so importing a template again uploads the same codes; nothing is stored anywhere else. A new parent gets the number after the largest published with its prefix. The data dictionary must have the fields `sample_code`, `sample_tag` and `source_sample_code`.
+**The codes come from the sheet alone.** The parents of each prefix are numbered 1, 2, 3… in sheet order, so the same sheet and Master data index always give the same codes. Nothing is read from DKAN or stored anywhere else: the Excel file is the source. A corrected sheet may renumber its parents (a row added above others, a depth or station corrected, a row deleted), so **import a template's samples and its results again together**, never the samples alone once results carry the codes. The template's own Sample Code is kept in the field `source_sample_code`: with the Sample Tag, it is what results are matched to their sample by. The data dictionary must have the fields `sample_code`, `sample_tag` and `source_sample_code`.
 
-- A dataset with no such distribution yet, or one imported before the index was used (it has no `source_sample_code` column), gives every parent a new code, and the run log says so.
-- A published distribution that cannot be used stops the run before the sheet is read: a code that is not one the importer gives, a row without Sample Tag and source Sample Code, or a row with two codes. So does a distribution that cannot be downloaded, or whose download URL is not on the DKAN given with `--base-url` (the login is sent only there).
-- Without `--index`, a data dictionary with the field `source_sample_code` stops the run: replacing the distribution would lose its codes.
-
-**Codes that change** are listed in the run log with a ⚠ and the reason, decided in sheet order so that the same sheet always gives the same codes: a parent whose station or matrix changed in the index gets a code of its new prefix; a parent whose rows had several codes (for example after a depth was corrected) keeps the smallest; a code whose rows are now several parents stays with the first. Codes published before that no row has now are listed too: they go with the old distribution, and a later import may give their numbers to new samples.
-
-These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; a row with neither Sample Tag nor Sample Code; a station without a campaign; no number left.
+These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; a row with neither Sample Tag nor Sample Code (results could not be matched to it); a station without a campaign; more than 999,999 parents with one prefix. `--index` takes one `--sheet-name`, as the parents of one sheet are numbered together.
 
 ### Merging several sheets
 

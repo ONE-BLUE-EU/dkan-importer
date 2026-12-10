@@ -69,16 +69,16 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
   Stations sheet's coordinates don't block the import. They should still be fixed: ST01 of ESP25
   (Stations row 67) has longitude 8.99455 and extent 1,122 km, an average that includes the
   `15.727E` typo; it should be 2.2621. 29 stations are flagged `coordinate_extent_over_5_km_review`.
-- **DKAN is the registry of Sample codes** (decided 2026-12-10, replacing a CSV registry committed
-  to git, which needed a commit after every import to number correctly). The importer reads the
-  codes from the CSV file of the distribution it replaces; each row keeps the template's code in a
-  new dictionary field, `source_sample_code`, to be found again. **Numbers are unique per prefix**
-  (case study, campaign, station, matrix code), not project-wide: each campaign comes from one
-  template, so imports never compete for numbers. Idempotent: the same template uploads the same
-  codes. Changes (station or matrix changed, parents merged or split) are resolved in sheet order
-  and logged, not refused, as no one can edit published codes. **Known limit:** codes of rows
-  removed from a template go with the old distribution, and a later import may give their numbers
-  to new samples of the same prefix; the run log lists them.
+- **Sample codes are made from the sheet alone** (decided 2026-12-10, after trying a CSV registry
+  committed to git and then reading the codes back from DKAN). Each Excel file is one campaign
+  and is the only source: an import rebuilds the samples, and in future their results, from it.
+  So the parents of each prefix (case study, campaign, station, matrix code) are numbered 1, 2,
+  3… in sheet order. The same file and index give the same codes; a corrected file may renumber
+  them. **Rules that follow:** a template's samples and results are imported again together;
+  results are matched to samples by Sample Tag and the template's Sample Code (kept in
+  `source_sample_code`), never by the generated code; and both imports must use the same index.
+  **For the PO:** the dictionary describes the Sample Code as "to be used for reference in the
+  CEC"; a code cited outside DKAN may point to another sample after the template is corrected.
 - [ ] **Add `source_sample_code` to the live Samples data dictionary** (title "Source Sample Code",
   after `sample_code`) before importing a Sample sheet with `--index` on the live site. Done on
   the local site.

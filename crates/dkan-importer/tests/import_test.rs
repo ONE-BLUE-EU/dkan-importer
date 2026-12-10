@@ -1,6 +1,6 @@
 //! Whole imports against a fake DKAN and a fake environment: no network, no files, no terminal.
 
-use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution, PublishedCsv};
+use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
 use dkan_importer::import::{Environment, Import, SheetNames, VALIDATION_REPORT_TITLE, run};
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
@@ -37,10 +37,6 @@ enum Call {
         data_dictionary_url: String,
     },
     Delete(String),
-    PublishedCsvs {
-        dataset_id: String,
-        data_dictionary_url: String,
-    },
 }
 
 /// A DKAN call that can be made to fail
@@ -52,7 +48,6 @@ enum Step {
     Upload,
     AddDistribution,
     Delete,
-    PublishedCsvs,
 }
 
 /// DKAN, recording the calls it gets
@@ -62,8 +57,6 @@ struct FakeDkan {
     dictionary: Value,
     /// The CSV distribution the data dictionary already describes, if any
     previous: Option<&'static str>,
-    /// The name and contents of each CSV file of the distributions the data dictionary describes
-    published: Vec<(String, String)>,
     fails: Option<Step>,
 }
 
@@ -125,26 +118,6 @@ impl Dkan for FakeDkan {
 
     fn delete_file(&self, file_name: &str) -> Result<()> {
         self.call(Call::Delete(file_name.to_string()), Step::Delete)
-    }
-
-    fn published_csvs(
-        &self,
-        dataset_id: &str,
-        data_dictionary_url: &str,
-    ) -> Result<Vec<PublishedCsv>> {
-        let call = Call::PublishedCsvs {
-            dataset_id: dataset_id.to_string(),
-            data_dictionary_url: data_dictionary_url.to_string(),
-        };
-        self.call(call, Step::PublishedCsvs)?;
-        Ok(self
-            .published
-            .iter()
-            .map(|(file_name, csv)| PublishedCsv {
-                file_name: file_name.clone(),
-                csv: csv.as_bytes().to_vec(),
-            })
-            .collect())
     }
 }
 
@@ -282,7 +255,6 @@ fn dkan(previous: Option<&'static str>, fails: Option<Step>) -> FakeDkan {
         calls: Rc::new(RefCell::new(Vec::new())),
         dictionary: samples_dictionary(),
         previous,
-        published: Vec::new(),
         fails,
     }
 }
@@ -376,13 +348,6 @@ fn dataset_title() -> Call {
 
 fn data_dictionary() -> Call {
     Call::DataDictionary("dd-1".to_string())
-}
-
-fn published_csvs() -> Call {
-    Call::PublishedCsvs {
-        dataset_id: "ds-1".to_string(),
-        data_dictionary_url: DICTIONARY_URL.to_string(),
-    }
 }
 
 #[test]
@@ -1184,7 +1149,6 @@ S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom
     assert_eq!(outcome.saved_csv, expected);
     let summary =
         "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)
-✅ The dataset has no distribution of this data dictionary yet: every parent sample gets a new Sample code
 ";
     let top = header_with_index(DATASET_TITLE, "Samples");
     assert!(
@@ -1197,7 +1161,7 @@ S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom
   \"seawater\" → Seawater, no sub-matrix: 1 row(s)
   \"field data\" is not a sample in the Master data index: row(s) 3 left out
 ✅ Station found for 3 row(s) (campaign(s) ESP25): 2 by Station Label, 1 by Station mapping row
-✅ Sample code given to 3 row(s), in 2 parent sample(s): 0 kept from the published distribution, 2 new
+✅ Sample code given to 3 row(s), in 2 parent sample(s)
 ";
     assert!(outcome.log.contains(normalised), "{}", outcome.log);
     assert!(
@@ -1249,12 +1213,7 @@ fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
     assert!(outcome.saved_csv.is_empty());
     assert_eq!(
         outcome.calls,
-        vec![
-            Call::CheckLogin,
-            dataset_title(),
-            data_dictionary(),
-            published_csvs()
-        ]
+        vec![Call::CheckLogin, dataset_title(), data_dictionary()]
     );
 }
 
@@ -1373,17 +1332,6 @@ fn an_index_with_problems_stops_the_run_before_asking_for_the_password_listing_t
     assert!(outcome.saved_csv.is_empty());
 }
 
-fn index_environment_published(sheet: Vec<u8>, published: &[(&str, &str)]) -> FakeEnvironment {
-    let mut environment = index_environment(sheet, None);
-    if let Some(dkan) = environment.dkan.as_mut() {
-        dkan.published = published
-            .iter()
-            .map(|(name, csv)| (name.to_string(), csv.to_string()))
-            .collect();
-    }
-    environment
-}
-
 fn two_sample_rows() -> Vec<u8> {
     matrix_sheet(vec![
         vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
@@ -1394,134 +1342,6 @@ fn two_sample_rows() -> Vec<u8> {
             Text("Bottom Seawater"),
         ],
     ])
-}
-
-/// The codes already given are those of the distribution the import replaces
-#[test]
-fn a_published_parent_keeps_its_code() {
-    let published =
-        "sample_tag,sample_code,source_sample_code\nS2,ONE-BLUE_C01_ESP25_ST01_SW_000007,C2\n";
-    let environment = index_environment_published(two_sample_rows(), &[("old.csv", published)]);
-
-    let outcome = run_import(&import_with_index(), environment);
-
-    assert_eq!(outcome.error, None);
-    let csv = "sample_tag,sample_code,source_sample_code,station_label,station_id,sample_matrix,sub_matrix
-S1,ONE-BLUE_C01_ESP25_ST01_SW_000008,C1,OBM_ST01,ST01,Seawater,
-S2,ONE-BLUE_C01_ESP25_ST01_SW_000007,C2,OBM_ST01,ST01,Seawater,bottom
-";
-    assert_eq!(
-        outcome.saved_csv,
-        vec![(CSV_FILE_NAME.to_string(), csv.to_string())]
-    );
-    for line in [
-        "✅ Sample codes kept from the published distribution \"old.csv\": 1 row(s)\n",
-        "✅ Sample code given to 2 row(s), in 2 parent sample(s): 1 kept from the published distribution, 1 new\n",
-    ] {
-        assert!(outcome.log.contains(line), "{}", outcome.log);
-    }
-    assert!(
-        outcome.calls.contains(&published_csvs()),
-        "{:?}",
-        outcome.calls
-    );
-}
-
-/// The file uploaded becomes the published distribution of the next import
-#[test]
-fn importing_the_same_sheet_again_uploads_the_same_codes() {
-    let sheet = || {
-        matrix_sheet(vec![
-            vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
-            vec![Text("S2"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
-            vec![Text("S3"), Empty, Text("N/A"), Text("Bottom Seawater")],
-        ])
-    };
-    let first = run_import(&import_with_index(), index_environment(sheet(), None));
-    let (_, uploaded) = first.saved_csv.first().cloned().unwrap();
-
-    let second = run_import(
-        &import_with_index(),
-        index_environment_published(sheet(), &[("first.csv", &uploaded)]),
-    );
-
-    assert_eq!(second.error, None);
-    assert_eq!(second.saved_csv, first.saved_csv);
-    assert!(
-        second
-            .log
-            .contains("2 kept from the published distribution, 0 new"),
-        "{}",
-        second.log
-    );
-}
-
-#[test]
-fn a_distribution_imported_without_the_index_has_no_codes_to_keep() {
-    let published = "sample_tag,sample_code\nS2,OBM_ST01_45863\n";
-    let environment = index_environment_published(two_sample_rows(), &[("old.csv", published)]);
-
-    let outcome = run_import(&import_with_index(), environment);
-
-    assert_eq!(outcome.error, None);
-    let line = "✅ The published distribution \"old.csv\" was imported without the Master data index, so it has no Sample codes to keep: every parent sample gets a new one\n";
-    assert!(outcome.log.contains(line), "{}", outcome.log);
-    assert!(
-        outcome.saved_csv[0]
-            .1
-            .contains("S2,ONE-BLUE_C01_ESP25_ST01_SW_000002,C2"),
-        "{:?}",
-        outcome.saved_csv
-    );
-}
-
-#[test]
-fn a_published_distribution_that_cannot_be_used_stops_the_run_before_reading_the_sheet() {
-    let published = "sample_tag,sample_code,source_sample_code\nS2,OBM_ST01_45863,C2\n";
-    let environment = index_environment_published(two_sample_rows(), &[("old.csv", published)]);
-
-    let outcome = run_import(&import_with_index(), environment);
-
-    let expected =
-        "The published Sample distribution \"old.csv\" cannot be used to keep its Sample codes:
-  line 2: \"OBM_ST01_45863\" is not a Sample code the importer gives";
-    assert_eq!(outcome.error.as_deref(), Some(expected));
-    assert!(outcome.saved_csv.is_empty());
-    assert!(
-        !outcome.log.contains("Sample matrix normalised"),
-        "{}",
-        outcome.log
-    );
-}
-
-/// Without them, codes already given could be given again
-#[test]
-fn published_distributions_that_cannot_be_read_stop_the_run() {
-    let mut environment = index_environment(two_sample_rows(), None);
-    let mut dkan = dkan(None, Some(Step::PublishedCsvs));
-    dkan.dictionary = index_dictionary(None);
-    environment.dkan = Some(dkan);
-
-    let outcome = run_import(&import_with_index(), environment);
-
-    assert_eq!(
-        outcome.error.as_deref(),
-        Some("DKAN refused the PublishedCsvs")
-    );
-    assert!(outcome.saved_csv.is_empty());
-}
-
-/// Replacing a numbered distribution without the index would lose its Sample codes
-#[test]
-fn a_dictionary_with_source_sample_codes_needs_the_index() {
-    let mut dkan = dkan(None, None);
-    dkan.dictionary = index_dictionary(None);
-
-    let outcome = run_import(&import(), environment(two_sample_rows(), dkan));
-
-    let expected = "The data dictionary has the field \"source_sample_code\", so the importer gives its rows their Sample codes with the Master data index: import with --index, or the Sample codes already published would be lost.";
-    assert_eq!(outcome.error.as_deref(), Some(expected));
-    assert!(outcome.saved_csv.is_empty());
 }
 
 #[test]
@@ -1548,29 +1368,10 @@ fn rows_that_cannot_be_given_a_sample_code_stop_the_run_before_the_upload() {
     let outcome = run_import(&import_with_index(), index_environment(sheet, None));
 
     let expected = "Some rows cannot be given a Sample code. Correct the rows or the Master data index and try again:
-  No Sample Tag and no Sample Code, so the row cannot be found again in a later import: row(s) 3";
+  No Sample Tag and no Sample Code, so results could not be matched to the row: row(s) 3";
     // With the validation report: the fixture's dictionary requires the Sample Tag
     let error = outcome.error.clone().unwrap_or_default();
     assert!(error.starts_with(&format!("{expected}\n")), "{error}");
     assert!(outcome.saved_csv.is_empty());
     assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
-}
-
-#[test]
-fn codes_that_change_or_go_are_logged() {
-    let published = "sample_tag,sample_code,source_sample_code
-S1,ONE-BLUE_C01_ESP25_ST01_SED_000001,C1
-GONE,ONE-BLUE_C01_ESP25_ST01_SW_000004,G
-";
-    let environment = index_environment_published(two_sample_rows(), &[("old.csv", published)]);
-
-    let outcome = run_import(&import_with_index(), environment);
-
-    assert_eq!(outcome.error, None);
-    for line in [
-        "  ⚠ ONE-BLUE_C01_ESP25_ST01_SED_000001 → ONE-BLUE_C01_ESP25_ST01_SW_000005: the parent's station or matrix changed: row(s) 2\n",
-        "  ⚠ 1 code(s) published before are no longer in the sheet and go with the old distribution; a later import may give their numbers to new samples: ONE-BLUE_C01_ESP25_ST01_SW_000004\n",
-    ] {
-        assert!(outcome.log.contains(line), "{}", outcome.log);
-    }
 }
