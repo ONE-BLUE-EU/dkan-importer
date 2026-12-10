@@ -11,7 +11,8 @@
 //! Which rows are one parent sample:
 //! 1. rows with the same Sample Code as the template writes it are one parent;
 //! 2. rows with different Sample Codes are one parent when they have the same campaign, station,
-//!    matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth;
+//!    matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (a blank cell
+//!    matching a blank one: the Irish Sea and Aegean templates record no depth);
 //! 3. a row without a Sample Code is a parent of its own.
 
 use crate::excel_validator::ParsedExcelRow;
@@ -146,12 +147,13 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
 /// number) its new Sample code in the column `columns.sample_code`, and the template's Sample Code
 /// in `columns.source_sample_code`, added after it when `headers` lacks it.
 ///
-/// Rows are grouped into parent samples by the rule in the module's documentation, and the parents
-/// of each prefix are numbered from 1 in sheet order. Nothing is written when there are problems:
+/// Columns are found whatever their required marker ("*"). Rows are grouped into parent samples
+/// by the rule in the module's documentation, and the parents of each prefix are numbered from 1
+/// in sheet order. Nothing is written when there are problems:
 /// rows sharing a Sample Code with different stations or matrices, a row without Sample Tag or
 /// Sample Code (its results could not be matched to it), a station without a campaign, more
-/// parents in a prefix than [`MAX_NUMBER`]. Refused when the rows have no Sample Code or Sample
-/// Tag column.
+/// parents in a prefix than [`MAX_NUMBER`]. Refused when the rows have no Sample Code, Sample
+/// Tag or sub-matrix column, or no column of the [`PARENT_FIELDS`].
 pub fn assign_sample_codes(
     headers: &mut Vec<String>,
     rows: &mut [ParsedExcelRow],
@@ -181,10 +183,24 @@ fn assign_up_to(
     };
     let (code_position, code_field) = find(columns.sample_code)?;
     let (_, tag_field) = find(columns.sample_tag)?;
-    let parent_fields: Vec<Option<String>> = PARENT_FIELDS
-        .iter()
-        .map(|field| column(headers, field).and_then(|i| headers.get(i).cloned()))
-        .collect();
+    let (_, sub_matrix_field) = find(columns.sub_matrix)?;
+    let mut parent_fields: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for field in PARENT_FIELDS {
+        match column(headers, field).and_then(|i| headers.get(i)) {
+            Some(header) => parent_fields.push(header.clone()),
+            None => missing.push(format!("\"{field}\"")),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "The sheet has no {} column(s), needed to tell apart the parent samples of rows with different Sample Codes.",
+            missing.join(", ")
+        ));
+    }
+    let source_field = column(headers, columns.source_sample_code)
+        .and_then(|i| headers.get(i).cloned())
+        .unwrap_or_else(|| columns.source_sample_code.to_string());
 
     let mut outcome = SampleCodes::default();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -208,14 +224,13 @@ fn assign_up_to(
         let mut fields = vec![
             station.id.clone(),
             matrix_code.clone(),
-            cell_text(row.get(columns.sub_matrix)).to_lowercase(),
+            cell_text(row.get(&sub_matrix_field)).to_lowercase(),
         ];
-        fields.extend(parent_fields.iter().map(|field| {
-            field
-                .as_ref()
-                .map(|f| cell_text(row.get(f)).to_lowercase())
-                .unwrap_or_default()
-        }));
+        fields.extend(
+            parent_fields
+                .iter()
+                .map(|field| cell_text(row.get(field)).to_lowercase()),
+        );
         candidates.push(Candidate {
             row: *row_number,
             station,
@@ -314,16 +329,13 @@ fn assign_up_to(
         return Ok(outcome);
     }
 
-    if !headers.iter().any(|h| h == columns.source_sample_code) {
-        headers.insert(
-            code_position.saturating_add(1),
-            columns.source_sample_code.to_string(),
-        );
+    if !headers.contains(&source_field) {
+        headers.insert(code_position.saturating_add(1), source_field.clone());
     }
     for (row_number, row) in rows.iter_mut() {
         let source = cell_text(row.get(&code_field));
         row.insert(
-            columns.source_sample_code.to_string(),
+            source_field.clone(),
             if source.is_empty() {
                 Value::Null
             } else {
@@ -345,7 +357,7 @@ mod tests {
 
     #[test]
     fn more_parents_than_numbers_stops_the_run_and_changes_nothing() {
-        // At different depths: two parents
+        // Different codes, all else blank: two parents
         let row = |number: usize, code: &str, depth: f64| {
             let mut row = Map::new();
             row.insert("Sample Code".to_string(), json!(code));
@@ -369,11 +381,11 @@ mod tests {
             source_sample_code: "Source Sample Code",
             sub_matrix: "Sub matrix",
         };
-        let mut headers = vec![
-            "Sample Code".to_string(),
-            "Sample Tag".to_string(),
-            "Depth (m)".to_string(),
-        ];
+        let mut headers: Vec<String> = ["Sample Code", "Sample Tag", "Sub matrix"]
+            .into_iter()
+            .chain(PARENT_FIELDS)
+            .map(String::from)
+            .collect();
 
         let outcome = assign_up_to(
             &mut headers,

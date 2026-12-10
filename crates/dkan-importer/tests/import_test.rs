@@ -1085,6 +1085,10 @@ fn index_dictionary(without: Option<&str>) -> Value {
         json!({"name": "station_id", "title": "Station ID", "type": "string"}),
         json!({"name": "sample_matrix", "title": "Sample matrix*", "type": "string"}),
         json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}),
+        json!({"name": "date_of_sampling_start", "title": "Date of sampling start*", "type": "string"}),
+        json!({"name": "latitude", "title": "Latitude", "type": "number"}),
+        json!({"name": "longitude", "title": "Longitude", "type": "number"}),
+        json!({"name": "depth_m", "title": "Depth (m)", "type": "number"}),
     ]
     .into_iter()
     .filter(|field| Some(field["name"].as_str().unwrap()) != without)
@@ -1092,6 +1096,8 @@ fn index_dictionary(without: Option<&str>) -> Value {
     json!({"title": "Samples", "fields": fields})
 }
 
+/// A sheet of these Sample Tag, Sample Code, Station Label and Sample matrix cells, each row
+/// sampled at the same date, position and depth
 fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
     // As in the templates
     let mut sheet = vec![vec![
@@ -1099,8 +1105,20 @@ fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
         Text("Sample Code"),
         Text("Station Label *"),
         Text("Sample matrix *"),
+        Text("Date of sampling start *"),
+        Text("Latitude"),
+        Text("Longitude"),
+        Text("Depth (m)"),
     ]];
-    sheet.extend(rows);
+    sheet.extend(rows.into_iter().map(|mut row| {
+        row.extend([
+            Text("2025-07-25"),
+            Text("41 23.670 N"),
+            Text("002 15.727 E"),
+            Number(5.0),
+        ]);
+        row
+    }));
     test_workbook(&sheet)
 }
 
@@ -1138,14 +1156,15 @@ fn an_index_normalises_the_matrix_finds_the_stations_and_leaves_out_what_is_not_
 
     let outcome = run_import(&import_with_index(), index_environment(sheet, None));
 
-    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
     // S1 and S4 share a Sample Code: one parent sample
-    let csv = "sample_tag,sample_code,source_sample_code,station_label,station_id,sample_matrix,sub_matrix
-S1,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom
-S3,ONE-BLUE_C01_ESP25_ST01_SW_000002,,N/A,ST01,Seawater,
-S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom
-";
-    let expected = vec![(CSV_FILE_NAME.to_string(), csv.to_string())];
+    let place = "2025-07-25,41.3945,2.2621166666666666,5";
+    let csv = format!("sample_tag,sample_code,source_sample_code,station_label,station_id,sample_matrix,sub_matrix,date_of_sampling_start,latitude,longitude,depth_m
+S1,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom,{place}
+S3,ONE-BLUE_C01_ESP25_ST01_SW_000002,,N/A,ST01,Seawater,,{place}
+S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom,{place}
+");
+    let expected = vec![(CSV_FILE_NAME.to_string(), csv)];
     assert_eq!(outcome.saved_csv, expected);
     let summary =
         "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)
@@ -1215,6 +1234,22 @@ fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
         outcome.calls,
         vec![Call::CheckLogin, dataset_title(), data_dictionary()]
     );
+}
+
+/// The validation report follows, as the template marks the Sample matrix required
+#[test]
+fn a_blank_matrix_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST01"), Empty],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "Some rows have no Sample matrix, which their new Sample code needs. Fill it in and try again: row(s) 3";
+    let error = outcome.error.clone().unwrap_or_default();
+    assert!(error.starts_with(&format!("{expected}\n")), "{error}");
+    assert!(outcome.saved_csv.is_empty());
 }
 
 #[test]

@@ -135,6 +135,34 @@ fn a_different_sub_matrix_is_another_parent() {
     assert_eq!(codes(&rows), vec![(2, code(1)), (3, code(2))]);
 }
 
+/// As in the Irish Sea and Aegean templates, which record no depth
+#[test]
+fn a_blank_parent_field_matches_a_blank_one_only() {
+    let mut rows = vec![
+        row(2, json!("A"), "A", 5.0),
+        row(3, json!("B"), "B", 5.0),
+        row(4, json!("C"), "C", 5.0),
+    ];
+    rows[0].1.insert("Depth (m)".to_string(), Value::Null);
+    rows[1].1.insert("Depth (m)".to_string(), json!(" "));
+
+    let outcome = assign(&mut rows);
+
+    assert_eq!(codes(&rows), vec![(2, code(1)), (3, code(1)), (4, code(2))]);
+    assert_eq!(outcome.parents, 2);
+}
+
+/// The same template code still makes one parent, whatever is blank
+#[test]
+fn rows_sharing_a_sample_code_are_one_parent_whatever_is_blank() {
+    let mut rows = vec![row(2, json!("A"), "A1", 5.0), row(3, json!("A"), "A2", 5.0)];
+    rows[0].1.insert("Depth (m)".to_string(), Value::Null);
+
+    assign(&mut rows);
+
+    assert_eq!(codes(&rows), vec![(2, code(1)), (3, code(1))]);
+}
+
 #[test]
 fn rows_without_a_sample_code_are_each_a_parent() {
     let mut rows = vec![
@@ -320,6 +348,52 @@ fn a_sheet_without_a_sample_code_or_tag_column_is_refused() {
         );
         assert_eq!(refused, Err(expected));
     }
+}
+
+/// Without them, rows with different Sample Codes would be told apart by station and matrix
+/// only
+#[test]
+fn a_sheet_without_a_column_telling_parents_apart_is_refused() {
+    let mut headers: Vec<String> = headers()
+        .into_iter()
+        .filter(|h| h != "Latitude" && h != "Depth (m)")
+        .collect();
+    headers.push("Depth".to_string());
+    let mut rows = vec![row(2, json!("A"), "A", 5.0)];
+    let before = rows.clone();
+    let (matrix_codes, stations) = seawater_at_st01(&rows);
+
+    let refused = assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS);
+
+    let expected = "The sheet has no \"Latitude\", \"Depth (m)\" column(s), needed to tell apart the parent samples of rows with different Sample Codes.";
+    assert_eq!(refused, Err(expected.to_string()));
+    assert_eq!(rows, before);
+}
+
+/// The data dictionary may mark them required
+#[test]
+fn the_sub_matrix_and_source_columns_are_found_whatever_their_required_marker() {
+    let sub = format!("{SUB}*");
+    let source = format!("{SOURCE}*");
+    let mut headers: Vec<String> = headers().into_iter().filter(|h| h != SUB).collect();
+    headers.push(sub.clone());
+    headers.push(source.clone());
+    let mut rows = vec![row(2, json!("A"), "A", 5.0), row(3, json!("B"), "B", 5.0)];
+    for (_, cells) in &mut rows {
+        cells.remove(SUB);
+    }
+    rows[1].1.insert(sub.clone(), json!("bottom"));
+    let (matrix_codes, stations) = seawater_at_st01(&rows);
+
+    assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS).unwrap();
+
+    assert_eq!(codes(&rows), vec![(2, code(1)), (3, code(2))]);
+    assert_eq!(
+        cells(&rows, &source),
+        vec![(2, json!("A")), (3, json!("B"))]
+    );
+    assert!(!headers.iter().any(|h| h == SOURCE));
+    assert!(rows.iter().all(|(_, r)| !r.contains_key(SOURCE)));
 }
 
 #[test]

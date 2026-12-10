@@ -314,6 +314,8 @@ keeps every code (Aegean: the two uploaded files are byte-identical). Still to d
 - [ ] **Arctic: one file holds two campaigns (ARC23, ARC24), which have a dataset each.** An import
   puts the whole sheet into the one dataset given. Split the file per campaign, or teach the
   importer to take only the rows of one campaign?
+  The stations of all 452 rows are found (each row by its own campaign's labels), but 107 rows
+  have a Sampling duration - hours written as a time (`11:00:00`) in a number field.
 
 ## Open questions to data owners (Analytical results)
 

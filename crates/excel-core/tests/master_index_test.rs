@@ -448,6 +448,37 @@ fn a_mapping_range_that_ends_before_it_starts_is_refused() {
     assert_eq!(refused(&workbook), expected);
 }
 
+/// Which station and campaign rows 30-37 have would depend on the order of the rows
+#[test]
+fn overlapping_mapping_ranges_of_one_file_are_refused() {
+    let mut mapping = mapping_rows();
+    mapping.push(vec![
+        Text("Spanish.xlsx"),
+        Number(30.0),
+        Number(40.0),
+        Text("C01"),
+        Text("ESP25"),
+        Text("ST02"),
+    ]);
+    // Another file's rows may have the same numbers
+    mapping.push(vec![
+        Text("Other.xlsx"),
+        Number(2.0),
+        Number(37.0),
+        Text("C01"),
+        Text("ESP25"),
+        Text("ST01"),
+    ]);
+    let workbook = index(&matrix_rows(), &stations_rows(), &mapping);
+
+    let expected = vec![
+        "Station mapping:2 and Station mapping:4 both give rows 30-37 of \"Spanish.xlsx\"."
+            .to_string(),
+        "Station mapping:3 and Station mapping:4 both give row 38 of \"Spanish.xlsx\".".to_string(),
+    ];
+    assert_eq!(refused(&workbook), expected);
+}
+
 #[test]
 fn a_mapping_row_without_its_file_is_refused() {
     let workbook = with_mapping_row(vec![
@@ -666,11 +697,16 @@ mod normalise_matrix {
         assert_eq!(outcome.problem().as_deref(), Some(expected));
     }
 
-    /// Whether a matrix is required is the data dictionary's to say
+    /// The matrix code is part of the new Sample code, whether or not the sheet marks the matrix
+    /// as required
     #[test]
-    fn a_blank_matrix_is_kept_as_it_is() {
+    fn a_blank_matrix_is_kept_as_it_is_and_stops_the_run() {
         let mut headers = headers();
-        let mut rows = vec![row(2, "A", Value::Null), row(3, "B", json!("  "))];
+        let mut rows = vec![
+            row(2, "A", Value::Null),
+            row(3, "B", json!("  ")),
+            row(4, "C", json!("sediment")),
+        ];
 
         let outcome = valid_index()
             .normalise_matrix(&mut headers, &mut rows, SUB)
@@ -679,9 +715,29 @@ mod normalise_matrix {
         let expected = vec![
             (2, json!("A"), Value::Null, Value::Null),
             (3, json!("B"), json!("  "), Value::Null),
+            (4, json!("C"), json!("Sediment"), Value::Null),
         ];
         assert_eq!(kept(&rows), expected);
-        assert_eq!(outcome, MatrixNormalised::default());
+        assert_eq!(outcome.blank, vec![2, 3]);
+        let expected = "Some rows have no Sample matrix, which their new Sample code needs. Fill it in and try again: row(s) 2-3";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
+    }
+
+    /// The data dictionary may mark it required
+    #[test]
+    fn a_sub_matrix_column_already_in_the_sheet_with_a_required_marker_is_filled_in() {
+        let mut headers = headers();
+        headers.push(format!("{SUB}*"));
+        let mut rows = vec![row(2, "A", json!("Bottom seawater"))];
+
+        valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        let sub = format!("{SUB}*");
+        assert_eq!(headers, vec!["Sample Tag", "Sample matrix", "Depth", &sub]);
+        assert_eq!(rows[0].1.get(&sub), Some(&json!("bottom")));
+        assert_eq!(rows[0].1.get(SUB), None);
     }
 
     /// As the templates and the Samples dictionary write it: "Sample matrix*", required
@@ -1095,6 +1151,205 @@ mod assign_stations {
             stations(&rows),
             vec![(2, json!("IS1")), (10, json!("109")), (11, Value::Null)]
         );
+    }
+
+    /// Two campaigns of one template, as the Arctic one, with the same station ID and label
+    fn two_campaigns_index(labels: [&'static str; 2]) -> MasterIndex {
+        index_with(
+            vec![
+                vec![
+                    Text("ST01"),
+                    Text("C03"),
+                    Text("ARC23"),
+                    Empty,
+                    Text(labels[0]),
+                ],
+                vec![
+                    Text("ST01"),
+                    Text("C04"),
+                    Text("ARC24"),
+                    Empty,
+                    Text("Other"),
+                ],
+                vec![
+                    Text("ST02"),
+                    Text("C04"),
+                    Text("ARC24"),
+                    Empty,
+                    Text(labels[1]),
+                ],
+            ],
+            vec![
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(2.0),
+                    Number(3.0),
+                    Text("C03"),
+                    Text("ARC23"),
+                    Empty,
+                ],
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(4.0),
+                    Number(5.0),
+                    Text("C04"),
+                    Text("ARC24"),
+                    Empty,
+                ],
+            ],
+        )
+    }
+
+    /// The station found, as "ID campaign case study", by row number
+    fn found(outcome: &StationsAssigned) -> Vec<(usize, String)> {
+        outcome
+            .stations
+            .iter()
+            .map(|(n, s)| {
+                let campaign = s.campaign.as_deref().unwrap_or("-");
+                (*n, format!("{} {campaign} {}", s.id, s.case_study))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_labelled_row_gets_the_station_of_its_station_mapping_rows_campaign() {
+        let index = index_with(
+            vec![
+                vec![
+                    Text("ST01"),
+                    Text("C03"),
+                    Text("ARC23"),
+                    Empty,
+                    Text("St 1"),
+                ],
+                vec![
+                    Text("ST01"),
+                    Text("C04"),
+                    Text("ARC24"),
+                    Empty,
+                    Text("St 1"),
+                ],
+            ],
+            vec![
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(2.0),
+                    Number(3.0),
+                    Text("C03"),
+                    Text("ARC23"),
+                    Empty,
+                ],
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(4.0),
+                    Number(5.0),
+                    Text("C04"),
+                    Text("ARC24"),
+                    Empty,
+                ],
+            ],
+        );
+        let mut rows = vec![row(2, json!("St 1")), row(5, json!("st 1"))];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        let expected = vec![
+            (2, "ST01 ARC23 C03".to_string()),
+            (5, "ST01 ARC24 C04".to_string()),
+        ];
+        assert_eq!(found(&outcome), expected);
+        assert_eq!(outcome.problem(), None);
+    }
+
+    #[test]
+    fn a_label_of_stations_of_two_campaigns_is_settled_by_the_rows_campaign() {
+        let index = two_campaigns_index(["Shared", "shared"]);
+        let mut rows = vec![row(3, json!("SHARED")), row(4, json!("Shared"))];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        let expected = vec![
+            (3, "ST01 ARC23 C03".to_string()),
+            (4, "ST02 ARC24 C04".to_string()),
+        ];
+        assert_eq!(found(&outcome), expected);
+        assert_eq!(outcome.problem(), None);
+    }
+
+    /// Row 9 is in no Station mapping row, so it may be of either campaign
+    #[test]
+    fn a_label_of_stations_of_two_campaigns_is_ambiguous_on_a_row_of_no_campaign() {
+        let index = two_campaigns_index(["Shared", "shared"]);
+        let mut rows = vec![row(9, json!("Shared"))];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        assert_eq!(stations(&rows), vec![(9, Value::Null)]);
+        assert_eq!(
+            outcome.ambiguous,
+            BTreeMap::from([("shared".to_string(), vec![9])])
+        );
+    }
+
+    /// The label of ARC24's ST02 is not one of ARC23's stations
+    #[test]
+    fn a_label_of_the_other_campaign_of_the_template_is_not_found() {
+        let index = two_campaigns_index(["Only23", "Only24"]);
+        let mut rows = vec![row(2, json!("Only24")), row(9, json!("Only24"))];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        assert_eq!(found(&outcome), vec![(9, "ST02 ARC24 C04".to_string())]);
+        assert_eq!(
+            outcome.label_not_found,
+            BTreeMap::from([("only24".to_string(), vec![2])])
+        );
+    }
+
+    /// Biota templates: their stations have no campaign, which the new Sample code needs
+    #[test]
+    fn a_file_whose_station_mapping_rows_have_no_campaign_is_refused() {
+        let index = index_with(
+            vec![vec![
+                Text("BAL-01"),
+                Text("C01"),
+                Empty,
+                Empty,
+                Text("BAL-01"),
+            ]],
+            vec![vec![
+                Text("Biota.xlsx"),
+                Number(2.0),
+                Number(9.0),
+                Text("C01"),
+                Empty,
+                Text("BAL-01"),
+            ]],
+        );
+        let mut rows = vec![row(2, json!("BAL-01"))];
+
+        let refused = index.assign_stations("Biota.xlsx", &mut headers(), &mut rows, STATION);
+
+        let expected = "The Station mapping rows of \"Biota.xlsx\" in the Master data index have no campaign_code, so its rows cannot be given a Sample code. Fill in the campaign and try again.";
+        assert_eq!(refused, Err(expected.to_string()));
+    }
+
+    /// The data dictionary may mark it required
+    #[test]
+    fn a_station_column_already_in_the_sheet_with_a_required_marker_is_filled_in() {
+        let mut headers = headers();
+        headers.push(format!("{STATION}*"));
+        let mut rows = vec![row(2, json!("OBM_ST01"))];
+
+        valid_index()
+            .assign_stations(SPANISH, &mut headers, &mut rows, STATION)
+            .unwrap();
+
+        let marked = format!("{STATION}*");
+        assert_eq!(headers, vec!["Sample Tag", LABEL, "Depth", &marked]);
+        assert_eq!(rows[0].1.get(&marked), Some(&json!("ST01")));
+        assert_eq!(rows[0].1.get(STATION), None);
     }
 
     #[test]

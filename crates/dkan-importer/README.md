@@ -205,7 +205,7 @@ ST01-b     | {"Remark 3":"Super dirty","Slice num":2}
 dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
 ```
 
-The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
+The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, two Station mapping rows giving the same row of a file, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
 
 What it changes in each row (not with `--unpivot`):
 
@@ -213,8 +213,8 @@ What it changes in each row (not with `--unpivot`):
 - **The sub-matrix** (`bottom`, or nothing) goes to the data dictionary field named `sub_matrix`, which the dictionary must have; the run stops before reading the sheet otherwise.
 - **Rows the index says are not samples** (a matrix value with no matrix, such as `field data` or `N/A`) are left out, and their rows listed in the run log.
 - **A matrix value the index does not have** stops the run, listing its rows with the validation errors.
-- A blank matrix is left blank, for the data dictionary to accept or refuse.
-- **The station's ID** goes to the data dictionary field named `station_id`, which the dictionary must have. The template's campaigns are those of its rows in Station mapping, found by its file name (a file Station mapping does not name stops the run). A row with a Station Label gets the station of those campaigns with that label in the Stations sheet (`source_station_labels`, ignoring capitals and surrounding spaces); a row labelled `N/A` or blank gets the station Station mapping gives its row number. The Station Label is kept as written. A label no station has, a label of two stations, or a row with neither stops the run, listing the rows.
+- **A blank matrix** stops the run, listing its rows: the new Sample code needs the matrix code.
+- **The station's ID** goes to the data dictionary field named `station_id`, which the dictionary must have. The template's campaigns are those of its rows in Station mapping, found by its file name (a file Station mapping does not name, or whose rows give no campaign, stops the run). A row with a Station Label gets the station with that label in the Stations sheet (`source_station_labels`, ignoring capitals and surrounding spaces) of its own Station mapping row's campaign, or of any of the template's campaigns when no row with a campaign gives it: in the Arctic template, ARC23's and ARC24's stations may share an ID and a label; a row labelled `N/A` or blank gets the station Station mapping gives its row number. The Station Label is kept as written. A label no station has, a label of two stations, or a row with neither stops the run, listing the rows.
 
 The run log lists each value written, what it became, and in how many rows.
 
@@ -225,7 +225,7 @@ With `--index`, each row's **Sample Code** becomes `ONE-BLUE_<case study>_<campa
 The number, six digits, belongs to a **parent sample**, and its sub-samples share it:
 
 1. Rows with the same Sample Code, as the template writes it, are one parent.
-2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth.
+2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth. A blank cell matches a blank one, as the Irish Sea and Aegean templates record no depth. The sheet must have these four columns, or the run stops.
 3. A row without a Sample Code is a parent of its own.
 
 The number is unique among the codes with the same prefix (case study, campaign, station and matrix code), and each campaign comes from one template, so imports of different templates never compete for numbers.

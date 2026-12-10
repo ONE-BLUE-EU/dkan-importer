@@ -471,7 +471,7 @@ fn read_station_mapping(sheet: &Sheet, problems: &mut Vec<String>) -> Vec<Mapped
     else {
         return Vec::new();
     };
-    let mut mapping = Vec::new();
+    let mut mapping: Vec<(u32, MappedRows)> = Vec::new();
     for row in sheet.rows() {
         let source_file = row.required(file_col, FILE, problems);
         let start = row.template_row(start_col, START, problems);
@@ -488,14 +488,36 @@ fn read_station_mapping(sheet: &Sheet, problems: &mut Vec<String>) -> Vec<Mapped
             ));
             continue;
         }
-        mapping.push(MappedRows {
-            source_file,
-            rows: start..=end,
-            campaign,
-            station,
-        });
+        mapping.push((
+            row.number,
+            MappedRows {
+                source_file,
+                rows: start..=end,
+                campaign,
+                station,
+            },
+        ));
     }
-    mapping
+    // A row given twice would get the station and campaign of whichever comes first
+    for (i, (first_row, first)) in mapping.iter().enumerate() {
+        for (second_row, second) in mapping.iter().skip(i.saturating_add(1)) {
+            let start = *first.rows.start().max(second.rows.start());
+            let end = *first.rows.end().min(second.rows.end());
+            if first.source_file == second.source_file && start <= end {
+                let rows = if start == end {
+                    format!("row {start}")
+                } else {
+                    format!("rows {start}-{end}")
+                };
+                problems.push(format!(
+                    "{name}:{first_row} and {name}:{second_row} both give {rows} of \"{}\".",
+                    first.source_file,
+                    name = sheet.name
+                ));
+            }
+        }
+    }
+    mapping.into_iter().map(|(_, mapped)| mapped).collect()
 }
 
 /// What normalising the Sample matrix of a sheet's rows did; see [`MasterIndex::normalise_matrix`]
@@ -509,6 +531,8 @@ pub struct MatrixNormalised {
     pub unknown: BTreeMap<String, Vec<usize>>,
     /// The matrix code of each row normalised, by row number, for the new Sample code
     pub matrix_codes: BTreeMap<usize, String>,
+    /// The rows without a Sample matrix: they stop the run, as the new Sample code needs it
+    pub blank: Vec<usize>,
 }
 
 /// Row numbers as runs, such as "64, 104-112"
@@ -564,9 +588,10 @@ impl MatrixNormalised {
         lines
     }
 
-    /// What stops the run, if anything: the values the index does not have, with their rows
+    /// What stops the run, if anything: the values the index does not have, and the rows
+    /// without a value
     pub fn problem(&self) -> Option<String> {
-        (!self.unknown.is_empty()).then(|| {
+        let unknown = (!self.unknown.is_empty()).then(|| {
             format!(
                 "{} Sample matrix value(s) are not in the Master data index. Add them to its {MATRIX_MAPPING_SHEET} sheet, or correct the rows, and try again:\n  {}",
                 self.unknown.len(),
@@ -576,17 +601,25 @@ impl MatrixNormalised {
                     .collect::<Vec<_>>()
                     .join("\n  ")
             )
-        })
+        });
+        let blank = (!self.blank.is_empty()).then(|| {
+            format!(
+                "Some rows have no Sample matrix, which their new Sample code needs. Fill it in and try again: row(s) {}",
+                row_list(&self.blank)
+            )
+        });
+        let lines: Vec<String> = unknown.into_iter().chain(blank).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
 impl MasterIndex {
     /// Replace the [`SAMPLE_MATRIX_FIELD`] of each row with the matrix the index gives it, and
     /// set `sub_matrix_field` to its sub-matrix (`null` when it has none), adding that column
-    /// after the matrix when `headers` lacks it. Rows whose value is not a sample are removed.
-    /// Rows with a blank matrix are kept as they are, for the data dictionary to judge. Rows with
-    /// a value the index lacks are kept as they are and listed. Refused when the rows have no
-    /// [`SAMPLE_MATRIX_FIELD`] column.
+    /// after the matrix when `headers` lacks it (whatever its required marker). Rows whose value
+    /// is not a sample are removed. Rows with a blank matrix, or a value the index lacks, are kept
+    /// as they are and listed: the new Sample code needs their matrix code. Refused when the rows
+    /// have no [`SAMPLE_MATRIX_FIELD`] column.
     pub fn normalise_matrix(
         &self,
         headers: &mut Vec<String>,
@@ -599,9 +632,8 @@ impl MasterIndex {
             ));
         };
         let matrix_field = headers.get(position).cloned().unwrap_or_default();
-        if !headers.iter().any(|h| h == sub_matrix_field) {
-            headers.insert(position.saturating_add(1), sub_matrix_field.to_string());
-        }
+        let sub_matrix_field = existing_or_added(headers, sub_matrix_field, position);
+        let sub_matrix_field = sub_matrix_field.as_str();
         let mut outcome = MatrixNormalised::default();
         rows.retain_mut(|(row_number, row)| {
             let written = match row.get(&matrix_field) {
@@ -611,6 +643,7 @@ impl MasterIndex {
             };
             let Some(written) = written else {
                 row.insert(sub_matrix_field.to_string(), Value::Null);
+                outcome.blank.push(*row_number);
                 return true;
             };
             match self.matrix(&written) {
@@ -650,6 +683,18 @@ impl MasterIndex {
             }
         });
         Ok(outcome)
+    }
+}
+
+/// The header of the column `field` in `headers`, whatever its required marker; added after
+/// `position` when `headers` lacks it
+fn existing_or_added(headers: &mut Vec<String>, field: &str, position: usize) -> String {
+    match column(headers, field).and_then(|i| headers.get(i)) {
+        Some(header) => header.clone(),
+        None => {
+            headers.insert(position.saturating_add(1), field.to_string());
+            field.to_string()
+        }
     }
 }
 
@@ -750,12 +795,14 @@ impl StationsAssigned {
 
 impl MasterIndex {
     /// Set `station_field` of each row of `source_file`'s sheet to its station's ID, adding that
-    /// column after the Station Label when `headers` lacks it. The template's campaigns are those
-    /// of its Station mapping rows. A row with a [`STATION_LABEL_FIELD`] gets the station of those
-    /// campaigns with that label (ignoring capitals and surrounding spaces); a row with none, or
-    /// "N/A", gets the station Station mapping gives its row number. Rows whose station is not
-    /// found keep `null` and are listed. Refused when the rows have no Station Label column, or
-    /// Station mapping has no row for `source_file`.
+    /// column after the Station Label when `headers` lacks it (whatever its required marker). The
+    /// template's campaigns are those of its Station mapping rows. A row with a
+    /// [`STATION_LABEL_FIELD`] gets the station with that label (ignoring capitals and surrounding
+    /// spaces) of the campaign of its Station mapping row, or of any of the template's campaigns
+    /// when no row with a campaign gives it; a row with none, or "N/A", gets the station Station
+    /// mapping gives its row number. Rows whose station is not found keep `null` and are listed.
+    /// Refused when the rows have no Station Label column, or Station mapping has no row for
+    /// `source_file`, or none with a campaign.
     pub fn assign_stations(
         &self,
         source_file: &str,
@@ -782,6 +829,11 @@ impl MasterIndex {
             mapping.iter().filter_map(|m| m.campaign.clone()).collect();
         campaigns.sort();
         campaigns.dedup();
+        if campaigns.is_empty() {
+            return Err(format!(
+                "The {STATION_MAPPING_SHEET} rows of \"{source_file}\" in the Master data index have no campaign_code, so its rows cannot be given a Sample code. Fill in the campaign and try again."
+            ));
+        }
         // The stations of those campaigns by label; several for an ambiguous label
         let mut by_label: HashMap<String, Vec<&Station>> = HashMap::new();
         for station in &self.stations {
@@ -794,48 +846,64 @@ impl MasterIndex {
             }
             for label in &station.labels {
                 let found = by_label.entry(label.trim().to_lowercase()).or_default();
-                if !found.iter().any(|s| s.id == station.id) {
+                if !found
+                    .iter()
+                    .any(|s| s.id == station.id && s.campaign == station.campaign)
+                {
                     found.push(station);
                 }
             }
         }
         let label_field = headers.get(position).cloned().unwrap_or_default();
-        if !headers.iter().any(|h| h == station_field) {
-            headers.insert(position.saturating_add(1), station_field.to_string());
-        }
+        let station_field = existing_or_added(headers, station_field, position);
         let mut outcome = StationsAssigned {
             campaigns,
             ..StationsAssigned::default()
         };
         for (row_number, row) in rows.iter_mut() {
+            // No two Station mapping rows of a file give the same row
+            let mapped = u32::try_from(*row_number)
+                .ok()
+                .and_then(|n| mapping.iter().find(|m| m.rows.contains(&n)));
             let station = match label_key(row.get(&label_field)) {
-                Some(label) => match by_label.get(&label).map(Vec::as_slice) {
-                    Some([station]) => {
-                        outcome.by_label = outcome.by_label.saturating_add(1);
-                        Some(*station)
+                Some(label) => {
+                    // A row of a campaign takes that campaign's stations only
+                    let candidates: Vec<&Station> = by_label
+                        .get(&label)
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| match mapped.and_then(|m| m.campaign.as_ref()) {
+                            Some(campaign) => s.campaign.as_ref() == Some(campaign),
+                            None => true,
+                        })
+                        .copied()
+                        .collect();
+                    match candidates.as_slice() {
+                        [station] => {
+                            outcome.by_label = outcome.by_label.saturating_add(1);
+                            Some(*station)
+                        }
+                        [_, _, ..] => {
+                            outcome
+                                .ambiguous
+                                .entry(label)
+                                .or_default()
+                                .push(*row_number);
+                            None
+                        }
+                        [] => {
+                            outcome
+                                .label_not_found
+                                .entry(label)
+                                .or_default()
+                                .push(*row_number);
+                            None
+                        }
                     }
-                    Some([_, _, ..]) => {
-                        outcome
-                            .ambiguous
-                            .entry(label)
-                            .or_default()
-                            .push(*row_number);
-                        None
-                    }
-                    _ => {
-                        outcome
-                            .label_not_found
-                            .entry(label)
-                            .or_default()
-                            .push(*row_number);
-                        None
-                    }
-                },
+                }
                 None => {
-                    let mapped = u32::try_from(*row_number)
-                        .ok()
-                        .and_then(|n| mapping.iter().find(|m| m.rows.contains(&n)))
-                        .and_then(|m| m.station.as_ref().map(|id| (id, m.campaign.as_ref())));
+                    let mapped =
+                        mapped.and_then(|m| m.station.as_ref().map(|id| (id, m.campaign.as_ref())));
                     match mapped {
                         Some((id, campaign)) => {
                             let station = self
@@ -869,7 +937,7 @@ impl MasterIndex {
                 }
             };
             row.insert(
-                station_field.to_string(),
+                station_field.clone(),
                 station.map_or(Value::Null, |s| Value::String(s.id.clone())),
             );
             if let Some(station) = station {
