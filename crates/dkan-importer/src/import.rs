@@ -6,7 +6,7 @@ use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
-use excel_core::master_index::{MasterIndex, SUB_MATRIX_FIELD_NAME};
+use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -331,10 +331,14 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     let json_schema = data_dictionary.to_json_schema()?;
     let title_to_name_mapping =
         DataDictionary::create_title_to_name_mapping(&data_dictionary.fields)?;
-    // Before reading the sheets: without the field, normalised rows cannot be uploaded
+    // Before reading the sheets: without these fields, normalised rows cannot be uploaded
     let normalise = match &index {
         None => None,
-        Some(index) => Some((index, sub_matrix_title(&title_to_name_mapping)?)),
+        Some(index) => Some(Normalise {
+            index,
+            sub_matrix: field_title(&title_to_name_mapping, SUB_MATRIX_FIELD_NAME)?,
+            station: field_title(&title_to_name_mapping, STATION_ID_FIELD_NAME)?,
+        }),
     };
 
     let merged = import.sheet_names.merged();
@@ -353,13 +357,19 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
         let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
-        if let Some((index, sub_matrix)) = &normalise {
-            let outcome = validator.normalise_matrix(index, sub_matrix)?;
+        if let Some(normalise) = &normalise {
+            let matrix = validator.normalise_matrix(normalise.index, &normalise.sub_matrix)?;
             log.info(&format!(
                 "✅ Sample matrix normalised with the Master data index in {} row(s)",
-                outcome.count()
+                matrix.count()
             ))?;
-            log.notes(&outcome.lines())?;
+            log.notes(&matrix.lines())?;
+            let stations = validator.assign_stations(
+                normalise.index,
+                file_name(&import.excel_file),
+                &normalise.station,
+            )?;
+            log.info(&stations.line())?;
         }
         sheets.push(validator);
     }
@@ -439,16 +449,27 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     Ok(())
 }
 
-/// The title of the data dictionary field named [`SUB_MATRIX_FIELD_NAME`], from
-/// `title_to_name_mapping`; refused when the dictionary has none
-fn sub_matrix_title(title_to_name_mapping: &HashMap<String, String>) -> Result<String, String> {
+/// What normalising the rows with the Master data index needs: the index, and the titles of the
+/// data dictionary fields receiving the sub-matrix and the station
+struct Normalise<'a> {
+    index: &'a MasterIndex,
+    sub_matrix: String,
+    station: String,
+}
+
+/// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused
+/// when the dictionary has none, as the index fills it in
+fn field_title(
+    title_to_name_mapping: &HashMap<String, String>,
+    name: &str,
+) -> Result<String, String> {
     title_to_name_mapping
         .iter()
-        .find(|(_, name)| name.as_str() == SUB_MATRIX_FIELD_NAME)
+        .find(|(_, field)| field.as_str() == name)
         .map(|(title, _)| title.clone())
         .ok_or_else(|| {
             format!(
-                "The data dictionary has no field named \"{SUB_MATRIX_FIELD_NAME}\", which receives the sub-matrix when importing with the Master data index. Add it to the data dictionary and try again."
+                "The data dictionary has no field named \"{name}\", which the importer fills in with the Master data index. Add it to the data dictionary and try again."
             )
         })
 }

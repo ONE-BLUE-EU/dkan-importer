@@ -214,8 +214,9 @@ What it changes in each row (not with `--unpivot`):
 - **Rows the index says are not samples** (a matrix value with no matrix, such as `field data` or `N/A`) are left out, and their rows listed in the run log.
 - **A matrix value the index does not have** stops the run, listing its rows with the validation errors.
 - A blank matrix is left blank, for the data dictionary to accept or refuse.
+- **The station's ID** goes to the data dictionary field named `station_id`, which the dictionary must have. The template's campaigns are those of its rows in Station mapping, found by its file name (a file Station mapping does not name stops the run). A row with a Station Label gets the station of those campaigns with that label in the Stations sheet (`source_station_labels`, ignoring capitals and surrounding spaces); a row labelled `N/A` or blank gets the station Station mapping gives its row number. The Station Label is kept as written. A label no station has, a label of two stations, or a row with neither stops the run, listing the rows.
 
-The run log lists each value written, what it became, and in how many rows. Stations and the new Sample code are planned in [BACKLOG.md](../../BACKLOG.md).
+The run log lists each value written, what it became, and in how many rows. The new Sample code is planned in [BACKLOG.md](../../BACKLOG.md).
 
 ### Merging several sheets
 

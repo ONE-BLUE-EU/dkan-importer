@@ -1049,7 +1049,7 @@ fn index_workbook() -> Vec<u8> {
                 vec![
                     Text("samples.xlsx"),
                     Number(2.0),
-                    Number(3.0),
+                    Number(9.0),
                     Text("ESP25"),
                     Text("ST01"),
                 ],
@@ -1074,47 +1074,57 @@ fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
     )
 }
 
-/// A Sample sheet's data dictionary with the field receiving the sub-matrix
-fn index_dictionary(with_sub_matrix: bool) -> Value {
-    let mut fields = vec![
+/// A Sample sheet's data dictionary with the fields the index fills in, but `without`
+fn index_dictionary(without: Option<&str>) -> Value {
+    let fields: Vec<Value> = [
         json!({"name": "sample_id", "title": "Sample ID", "type": "string",
                "constraints": {"required": true}}),
         // As in the Samples dictionary: the asterisk marks it required
+        json!({"name": "station_label", "title": "Station Label*", "type": "string"}),
+        json!({"name": "station_id", "title": "Station ID", "type": "string"}),
         json!({"name": "sample_matrix", "title": "Sample matrix*", "type": "string"}),
-    ];
-    if with_sub_matrix {
-        fields.push(json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}));
-    }
+        json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}),
+    ]
+    .into_iter()
+    .filter(|field| Some(field["name"].as_str().unwrap()) != without)
+    .collect();
     json!({"title": "Samples", "fields": fields})
 }
 
 fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
     // As in the templates
-    let mut sheet = vec![vec![Text("Sample ID"), Text("Sample matrix *")]];
+    let mut sheet = vec![vec![
+        Text("Sample ID"),
+        Text("Station Label *"),
+        Text("Sample matrix *"),
+    ]];
     sheet.extend(rows);
     test_workbook(&sheet)
 }
 
-fn index_environment(sheet: Vec<u8>, with_sub_matrix: bool) -> FakeEnvironment {
+fn index_environment(sheet: Vec<u8>, without: Option<&str>) -> FakeEnvironment {
     let mut dkan = dkan(None, None);
-    dkan.dictionary = index_dictionary(with_sub_matrix);
+    dkan.dictionary = index_dictionary(without);
     let mut environment = environment(sheet, dkan);
     environment.index = Some(index_workbook());
     environment
 }
 
 #[test]
-fn an_index_normalises_the_matrix_and_leaves_out_what_is_not_a_sample() {
+fn an_index_normalises_the_matrix_finds_the_stations_and_leaves_out_what_is_not_a_sample() {
     let sheet = matrix_sheet(vec![
-        vec![Text("S1"), Text("Bottom Seawater")],
-        vec![Text("S2"), Text("field data")],
-        vec![Text("S3"), Text("seawater")],
+        vec![Text("S1"), Text("OBM_ST01"), Text("Bottom Seawater")],
+        vec![Text("S2"), Text("OBM_ST01"), Text("field data")],
+        vec![Text("S3"), Text("N/A"), Text("seawater")],
     ]);
 
-    let outcome = run_import(&import_with_index(), index_environment(sheet, true));
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
 
     assert_eq!(outcome.error, None);
-    let csv = "sample_id,sample_matrix,sub_matrix\nS1,Seawater,bottom\nS3,Seawater,\n";
+    let csv = "sample_id,station_label,station_id,sample_matrix,sub_matrix
+S1,OBM_ST01,ST01,Seawater,bottom
+S3,N/A,ST01,Seawater,
+";
     let expected = vec![(CSV_FILE_NAME.to_string(), csv.to_string())];
     assert_eq!(outcome.saved_csv, expected);
     let summary =
@@ -1129,37 +1139,40 @@ fn an_index_normalises_the_matrix_and_leaves_out_what_is_not_a_sample() {
   \"Bottom Seawater\" → Seawater, sub-matrix \"bottom\": 1 row(s)
   \"seawater\" → Seawater, no sub-matrix: 1 row(s)
   \"field data\" is not a sample in the Master data index: row(s) 3 left out
+✅ Station found for 2 row(s) (campaign(s) ESP25): 1 by Station Label, 1 by Station mapping row
 ";
     assert!(outcome.log.contains(normalised), "{}", outcome.log);
     assert!(
-        outcome
-            .stdout
-            .contains("✅ Sample matrix normalised with the Master data index in 2 row(s)\n"),
+        outcome.stdout.contains("✅ Station found for 2 row(s)"),
         "{}",
         outcome.stdout
     );
 }
 
 #[test]
-fn a_dictionary_without_the_sub_matrix_field_stops_the_run_before_the_upload() {
-    let sheet = matrix_sheet(vec![vec![Text("S1"), Text("seawater")]]);
+fn a_dictionary_without_a_field_the_index_fills_in_stops_the_run_before_the_upload() {
+    for field in ["sub_matrix", "station_id"] {
+        let sheet = matrix_sheet(vec![vec![Text("S1"), Text("OBM_ST01"), Text("seawater")]]);
 
-    let outcome = run_import(&import_with_index(), index_environment(sheet, false));
+        let outcome = run_import(&import_with_index(), index_environment(sheet, Some(field)));
 
-    let expected = "The data dictionary has no field named \"sub_matrix\", which receives the sub-matrix when importing with the Master data index. Add it to the data dictionary and try again.";
-    assert_eq!(outcome.error.as_deref(), Some(expected));
-    assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
-    assert!(outcome.saved_csv.is_empty());
+        let expected = format!(
+            "The data dictionary has no field named \"{field}\", which the importer fills in with the Master data index. Add it to the data dictionary and try again."
+        );
+        assert_eq!(outcome.error.as_deref(), Some(expected.as_str()));
+        assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+        assert!(outcome.saved_csv.is_empty());
+    }
 }
 
 #[test]
 fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
     let sheet = matrix_sheet(vec![
-        vec![Text("S1"), Text("seawater")],
-        vec![Text("S2"), Text("Snow")],
+        vec![Text("S1"), Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Text("OBM_ST01"), Text("Snow")],
     ]);
 
-    let outcome = run_import(&import_with_index(), index_environment(sheet, true));
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
 
     let expected = "1 Sample matrix value(s) are not in the Master data index. Add them to its Matrix mapping sheet, or correct the rows, and try again:
   \"Snow\": row(s) 3";
@@ -1172,14 +1185,46 @@ fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
 }
 
 #[test]
+fn a_station_not_found_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Text("OBM_ST99"), Text("seawater")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  Station Label \"obm_st99\" is not a label of any station of ESP25 in the Stations sheet: row(s) 3";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+/// Its campaign, and so its stations, come from its Station mapping rows
+#[test]
+fn a_file_the_index_does_not_map_stops_the_run() {
+    let sheet = matrix_sheet(vec![vec![Text("S1"), Text("OBM_ST01"), Text("seawater")]]);
+    let import = Import {
+        excel_file: "data/other.xlsx".to_string(),
+        ..import_with_index()
+    };
+
+    let outcome = run_import(&import, index_environment(sheet, None));
+
+    let expected = "The Station mapping sheet of the Master data index has no row for \"other.xlsx\", so its campaign is unknown. Check the file name in its source_file column.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
 fn a_sheet_without_a_sample_matrix_column_stops_the_run_with_an_index() {
-    let mut environment = index_environment(valid_sheet(), true);
+    let mut environment = index_environment(valid_sheet(), None);
     environment.dkan.as_mut().unwrap().dictionary = json!({
         "title": "Samples",
         "fields": [
             {"name": "sample_id", "title": "Sample ID", "type": "string"},
             {"name": "depth", "title": "Depth", "type": "number"},
             {"name": "sub_matrix", "title": "Sub matrix", "type": "string"},
+            {"name": "station_id", "title": "Station ID", "type": "string"},
         ],
     });
 

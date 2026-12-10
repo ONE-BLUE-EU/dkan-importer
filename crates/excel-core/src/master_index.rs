@@ -28,6 +28,11 @@ pub const STATION_MAPPING_SHEET: &str = "Station mapping";
 pub const SAMPLE_MATRIX_FIELD: &str = "Sample matrix";
 /// The name of the data dictionary field that receives the sub-matrix
 pub const SUB_MATRIX_FIELD_NAME: &str = "sub_matrix";
+/// The column of a Sample sheet with the station as the template writes it, kept as written.
+/// Found whatever its required marker, as [`SAMPLE_MATRIX_FIELD`].
+pub const STATION_LABEL_FIELD: &str = "Station Label";
+/// The name of the data dictionary field that receives the station's ID
+pub const STATION_ID_FIELD_NAME: &str = "station_id";
 
 /// What a Sample matrix written in a template stands for
 #[derive(Debug, Clone, PartialEq)]
@@ -586,10 +591,7 @@ impl MasterIndex {
         rows: &mut Vec<ParsedExcelRow>,
         sub_matrix_field: &str,
     ) -> Result<MatrixNormalised, String> {
-        let Some(position) = headers
-            .iter()
-            .position(|h| h.trim_end_matches('*').trim_end() == SAMPLE_MATRIX_FIELD)
-        else {
+        let Some(position) = column(headers, SAMPLE_MATRIX_FIELD) else {
             return Err(format!(
                 "The sheet has no \"{SAMPLE_MATRIX_FIELD}\" column, needed to normalise it with the Master data index."
             ));
@@ -642,6 +644,201 @@ impl MasterIndex {
                 }
             }
         });
+        Ok(outcome)
+    }
+}
+
+/// The position of the column `field` in `headers`, whatever its required marker ("*")
+fn column(headers: &[String], field: &str) -> Option<usize> {
+    headers
+        .iter()
+        .position(|h| h.trim_end_matches('*').trim_end() == field)
+}
+
+/// How a Station Label is matched: ignoring capitals and surrounding spaces, a whole number
+/// without decimals, as Arctic stations are numbered; `None` when blank or "N/A"
+fn label_key(value: Option<&Value>) -> Option<String> {
+    let text = match value? {
+        Value::Null => return None,
+        Value::String(s) => s.trim().to_lowercase(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+            _ => n.to_string(),
+        },
+        other => other.to_string(),
+    };
+    let text = text.strip_suffix(".0").map(String::from).unwrap_or(text);
+    (!text.is_empty() && text != "n/a").then_some(text)
+}
+
+/// What finding the station of a sheet's rows did; see [`MasterIndex::assign_stations`]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StationsAssigned {
+    /// The campaigns of the template, from its Station mapping rows
+    pub campaigns: Vec<String>,
+    /// Rows whose station was found by their Station Label
+    pub by_label: usize,
+    /// Rows without a label whose station Station mapping gives by row number
+    pub by_row: usize,
+    /// Labels no station of the template's campaigns has, with their rows
+    pub label_not_found: BTreeMap<String, Vec<usize>>,
+    /// Labels several stations of the template's campaigns have, with their rows
+    pub ambiguous: BTreeMap<String, Vec<usize>>,
+    /// Rows without a label for which Station mapping gives no station
+    pub no_station: Vec<usize>,
+}
+
+impl StationsAssigned {
+    /// For the run log
+    pub fn line(&self) -> String {
+        format!(
+            "✅ Station found for {} row(s) (campaign(s) {}): {} by Station Label, {} by Station mapping row",
+            self.by_label.saturating_add(self.by_row),
+            self.campaigns.join(", "),
+            self.by_label,
+            self.by_row
+        )
+    }
+
+    /// What stops the run, if anything: each row whose station was not found, and why
+    pub fn problem(&self) -> Option<String> {
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(self.label_not_found.iter().map(|(label, rows)| {
+            format!(
+                "Station Label \"{label}\" is not a label of any station of {} in the {STATIONS_SHEET} sheet: row(s) {}",
+                self.campaigns.join(", "),
+                row_list(rows)
+            )
+        }));
+        lines.extend(self.ambiguous.iter().map(|(label, rows)| {
+            format!(
+                "Station Label \"{label}\" is a label of more than one station of {} in the {STATIONS_SHEET} sheet: row(s) {}",
+                self.campaigns.join(", "),
+                row_list(rows)
+            )
+        }));
+        if !self.no_station.is_empty() {
+            lines.push(format!(
+                "No Station Label, and no station in the {STATION_MAPPING_SHEET} sheet: row(s) {}",
+                row_list(&self.no_station)
+            ));
+        }
+        (!lines.is_empty()).then(|| {
+            format!(
+                "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:\n  {}",
+                lines.join("\n  ")
+            )
+        })
+    }
+}
+
+impl MasterIndex {
+    /// Set `station_field` of each row of `source_file`'s sheet to its station's ID, adding that
+    /// column after the Station Label when `headers` lacks it. The template's campaigns are those
+    /// of its Station mapping rows. A row with a [`STATION_LABEL_FIELD`] gets the station of those
+    /// campaigns with that label (ignoring capitals and surrounding spaces); a row with none, or
+    /// "N/A", gets the station Station mapping gives its row number. Rows whose station is not
+    /// found keep `null` and are listed. Refused when the rows have no Station Label column, or
+    /// Station mapping has no row for `source_file`.
+    pub fn assign_stations(
+        &self,
+        source_file: &str,
+        headers: &mut Vec<String>,
+        rows: &mut [ParsedExcelRow],
+        station_field: &str,
+    ) -> Result<StationsAssigned, String> {
+        let Some(position) = column(headers, STATION_LABEL_FIELD) else {
+            return Err(format!(
+                "The sheet has no \"{STATION_LABEL_FIELD}\" column, needed to find its stations in the Master data index."
+            ));
+        };
+        let mapping: Vec<&MappedRows> = self
+            .station_mapping
+            .iter()
+            .filter(|m| m.source_file == source_file)
+            .collect();
+        if mapping.is_empty() {
+            return Err(format!(
+                "The {STATION_MAPPING_SHEET} sheet of the Master data index has no row for \"{source_file}\", so its campaign is unknown. Check the file name in its source_file column."
+            ));
+        }
+        let mut campaigns: Vec<String> =
+            mapping.iter().filter_map(|m| m.campaign.clone()).collect();
+        campaigns.sort();
+        campaigns.dedup();
+        // The stations of those campaigns by label; several IDs for an ambiguous label
+        let mut by_label: HashMap<String, Vec<&str>> = HashMap::new();
+        for station in &self.stations {
+            if !station
+                .campaign
+                .as_ref()
+                .is_some_and(|c| campaigns.contains(c))
+            {
+                continue;
+            }
+            for label in &station.labels {
+                let ids = by_label.entry(label.trim().to_lowercase()).or_default();
+                if !ids.contains(&station.id.as_str()) {
+                    ids.push(&station.id);
+                }
+            }
+        }
+        let label_field = headers.get(position).cloned().unwrap_or_default();
+        if !headers.iter().any(|h| h == station_field) {
+            headers.insert(position.saturating_add(1), station_field.to_string());
+        }
+        let mut outcome = StationsAssigned {
+            campaigns,
+            ..StationsAssigned::default()
+        };
+        for (row_number, row) in rows.iter_mut() {
+            let station = match label_key(row.get(&label_field)) {
+                Some(label) => match by_label.get(&label).map(Vec::as_slice) {
+                    Some([id]) => {
+                        outcome.by_label = outcome.by_label.saturating_add(1);
+                        Some((*id).to_string())
+                    }
+                    Some([_, _, ..]) => {
+                        outcome
+                            .ambiguous
+                            .entry(label)
+                            .or_default()
+                            .push(*row_number);
+                        None
+                    }
+                    _ => {
+                        outcome
+                            .label_not_found
+                            .entry(label)
+                            .or_default()
+                            .push(*row_number);
+                        None
+                    }
+                },
+                None => {
+                    let mapped = u32::try_from(*row_number).ok().and_then(|n| {
+                        mapping
+                            .iter()
+                            .find(|m| m.rows.contains(&n))
+                            .and_then(|m| m.station.clone())
+                    });
+                    match mapped {
+                        Some(id) => {
+                            outcome.by_row = outcome.by_row.saturating_add(1);
+                            Some(id)
+                        }
+                        None => {
+                            outcome.no_station.push(*row_number);
+                            None
+                        }
+                    }
+                }
+            };
+            row.insert(
+                station_field.to_string(),
+                station.map_or(Value::Null, Value::String),
+            );
+        }
         Ok(outcome)
     }
 }

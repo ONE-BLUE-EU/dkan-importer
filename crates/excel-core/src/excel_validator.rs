@@ -1575,6 +1575,27 @@ impl ExcelValidator {
         Ok(outcome)
     }
 
+    /// Set the station of the rows of `source_file`'s sheet with `index`, its ID going to
+    /// `station_field`; see [`crate::master_index::MasterIndex::assign_stations`]. A row whose
+    /// station is not found is a problem that stops the run once the rows are validated.
+    pub fn assign_stations(
+        &mut self,
+        index: &crate::master_index::MasterIndex,
+        source_file: &str,
+        station_field: &str,
+    ) -> std::result::Result<crate::master_index::StationsAssigned, String> {
+        let outcome = index.assign_stations(
+            source_file,
+            &mut self.headers,
+            &mut self.rows,
+            station_field,
+        )?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
+    }
+
     /// The CSV record of a parsed row: one value per header, in header order
     fn csv_record(&self, json_obj: &Map<String, Value>) -> Vec<String> {
         let mut csv_record: Vec<String> = Vec::new();

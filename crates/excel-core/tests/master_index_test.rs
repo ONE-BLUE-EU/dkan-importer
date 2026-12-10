@@ -6,7 +6,7 @@ use excel_core::master_index::{
 use excel_core::test_utils::Cell::{self, Empty, Error, Number, Text};
 use excel_core::test_utils::test_workbook_with_sheets;
 
-fn matrix_headers() -> Vec<Cell> {
+pub(crate) fn matrix_headers() -> Vec<Cell> {
     vec![
         Text("Sample matrix"),
         Text("matrix"),
@@ -15,7 +15,7 @@ fn matrix_headers() -> Vec<Cell> {
     ]
 }
 
-fn stations_headers() -> Vec<Cell> {
+pub(crate) fn stations_headers() -> Vec<Cell> {
     vec![
         Text("station_id"),
         Text("case_study_code"),
@@ -25,7 +25,7 @@ fn stations_headers() -> Vec<Cell> {
     ]
 }
 
-fn mapping_headers() -> Vec<Cell> {
+pub(crate) fn mapping_headers() -> Vec<Cell> {
     vec![
         Text("source_file"),
         Text("row_start"),
@@ -36,7 +36,7 @@ fn mapping_headers() -> Vec<Cell> {
     ]
 }
 
-fn matrix_rows() -> Vec<Vec<Cell>> {
+pub(crate) fn matrix_rows() -> Vec<Vec<Cell>> {
     vec![
         matrix_headers(),
         vec![
@@ -110,7 +110,11 @@ fn mapping_rows() -> Vec<Vec<Cell>> {
     ]
 }
 
-fn index(matrix: &[Vec<Cell>], stations: &[Vec<Cell>], mapping: &[Vec<Cell>]) -> Vec<u8> {
+pub(crate) fn index(
+    matrix: &[Vec<Cell>],
+    stations: &[Vec<Cell>],
+    mapping: &[Vec<Cell>],
+) -> Vec<u8> {
     test_workbook_with_sheets(&[
         ("Case studies index", &[vec![Text("Case study")]]),
         ("Matrix mapping", matrix),
@@ -119,7 +123,7 @@ fn index(matrix: &[Vec<Cell>], stations: &[Vec<Cell>], mapping: &[Vec<Cell>]) ->
     ])
 }
 
-fn valid_index() -> MasterIndex {
+pub(crate) fn valid_index() -> MasterIndex {
     MasterIndex::parse(&index(&matrix_rows(), &stations_rows(), &mapping_rows())).unwrap()
 }
 
@@ -726,5 +730,333 @@ mod normalise_matrix {
             "  \"field data\" is not a sample in the Master data index: row(s) 5 left out",
         ];
         assert_eq!(outcome.lines(), expected);
+    }
+}
+
+mod assign_stations {
+    use super::{Cell, index, mapping_headers, matrix_rows, stations_headers, valid_index};
+    use excel_core::master_index::{MasterIndex, StationsAssigned};
+    use excel_core::serde_json::{Map, Value, json};
+    use excel_core::test_utils::Cell::{Empty, Number, Text};
+    use std::collections::BTreeMap;
+
+    const STATION: &str = "Station ID";
+    const LABEL: &str = "Station Label *";
+    const SPANISH: &str = "Spanish.xlsx";
+
+    fn headers() -> Vec<String> {
+        vec![
+            "Sample Tag".to_string(),
+            LABEL.to_string(),
+            "Depth".to_string(),
+        ]
+    }
+
+    fn row(number: usize, label: Value) -> (usize, Map<String, Value>) {
+        let mut row = Map::new();
+        row.insert("Sample Tag".to_string(), json!(format!("tag-{number}")));
+        row.insert(LABEL.to_string(), label);
+        (number, row)
+    }
+
+    /// The station of each row, by row number
+    fn stations(rows: &[(usize, Map<String, Value>)]) -> Vec<(usize, Value)> {
+        rows.iter()
+            .map(|(n, r)| (*n, r.get(STATION).cloned().unwrap_or(json!("(absent)"))))
+            .collect()
+    }
+
+    fn assign(
+        index: &MasterIndex,
+        file: &str,
+        rows: &mut [(usize, Map<String, Value>)],
+    ) -> StationsAssigned {
+        index
+            .assign_stations(file, &mut headers(), rows, STATION)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_labelled_row_gets_the_station_with_that_label_whatever_its_capitals() {
+        let mut rows = vec![
+            row(2, json!("OBM_ST01")),
+            row(3, json!(" st1 ")),
+            row(500, json!("obm_st01")),
+        ];
+
+        let outcome = assign(&valid_index(), SPANISH, &mut rows);
+
+        let expected = vec![(2, json!("ST01")), (3, json!("ST01")), (500, json!("ST01"))];
+        assert_eq!(stations(&rows), expected);
+        assert_eq!(outcome.by_label, 3);
+        assert_eq!(outcome.by_row, 0);
+        assert_eq!(outcome.campaigns, vec!["ESP25"]);
+        assert_eq!(outcome.problem(), None);
+    }
+
+    #[test]
+    fn the_station_column_goes_after_the_label() {
+        let mut headers = headers();
+        let mut rows = vec![row(2, json!("OBM_ST01"))];
+
+        valid_index()
+            .assign_stations(SPANISH, &mut headers, &mut rows, STATION)
+            .unwrap();
+
+        assert_eq!(headers, vec!["Sample Tag", LABEL, STATION, "Depth"]);
+    }
+
+    /// The label is kept as the template writes it
+    #[test]
+    fn the_label_is_kept_as_written() {
+        let mut rows = vec![row(2, json!(" st1 "))];
+
+        assign(&valid_index(), SPANISH, &mut rows);
+
+        assert_eq!(rows[0].1.get(LABEL), Some(&json!(" st1 ")));
+    }
+
+    #[test]
+    fn a_row_without_a_label_gets_the_station_of_its_row_in_station_mapping() {
+        let mut rows = vec![
+            row(2, json!("N/A")),
+            row(20, Value::Null),
+            row(37, json!(" n/a ")),
+        ];
+
+        let outcome = assign(&valid_index(), SPANISH, &mut rows);
+
+        let expected = vec![(2, json!("ST01")), (20, json!("ST01")), (37, json!("ST01"))];
+        assert_eq!(stations(&rows), expected);
+        assert_eq!(outcome.by_row, 3);
+        assert_eq!(outcome.by_label, 0);
+    }
+
+    /// Row 38 is mapped to no station; row 39 is not mapped
+    #[test]
+    fn a_row_without_a_label_or_a_mapped_station_has_none_and_stops_the_run() {
+        let mut rows = vec![
+            row(38, json!("N/A")),
+            row(39, Value::Null),
+            row(2, json!("N/A")),
+        ];
+
+        let outcome = assign(&valid_index(), SPANISH, &mut rows);
+
+        assert_eq!(
+            stations(&rows),
+            vec![(38, Value::Null), (39, Value::Null), (2, json!("ST01"))]
+        );
+        assert_eq!(outcome.no_station, vec![38, 39]);
+        let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  No Station Label, and no station in the Station mapping sheet: row(s) 38-39";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
+    }
+
+    /// "ST01" is a label of IBR26's ST01, not of any ESP25 station
+    #[test]
+    fn a_label_of_another_campaign_is_not_found_and_stops_the_run() {
+        let mut rows = vec![
+            row(2, json!("ST01")),
+            row(3, json!("XX9")),
+            row(4, json!("ST01")),
+        ];
+
+        let outcome = assign(&valid_index(), SPANISH, &mut rows);
+
+        assert_eq!(
+            stations(&rows),
+            vec![(2, Value::Null), (3, Value::Null), (4, Value::Null)]
+        );
+        let label_not_found = BTreeMap::from([
+            ("st01".to_string(), vec![2, 4]),
+            ("xx9".to_string(), vec![3]),
+        ]);
+        assert_eq!(outcome.label_not_found, label_not_found);
+        let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  Station Label \"st01\" is not a label of any station of ESP25 in the Stations sheet: row(s) 2, 4
+  Station Label \"xx9\" is not a label of any station of ESP25 in the Stations sheet: row(s) 3";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
+    }
+
+    fn index_with(stations: Vec<Vec<Cell>>, mapping: Vec<Vec<Cell>>) -> MasterIndex {
+        let mut station_rows = vec![stations_headers()];
+        station_rows.extend(stations);
+        let mut mapping_rows = vec![mapping_headers()];
+        mapping_rows.extend(mapping);
+        MasterIndex::parse(&index(&matrix_rows(), &station_rows, &mapping_rows)).unwrap()
+    }
+
+    #[test]
+    fn a_label_of_two_stations_of_the_campaign_is_ambiguous_and_stops_the_run() {
+        let index = index_with(
+            vec![
+                vec![
+                    Text("ST01"),
+                    Text("C01"),
+                    Text("ESP25"),
+                    Empty,
+                    Text("OBM_ST01; Shared"),
+                ],
+                vec![
+                    Text("ST02"),
+                    Text("C01"),
+                    Text("ESP25"),
+                    Empty,
+                    Text("OBM_ST02; shared"),
+                ],
+            ],
+            vec![vec![
+                Text(SPANISH),
+                Number(2.0),
+                Number(9.0),
+                Text("C01"),
+                Text("ESP25"),
+                Text("ST01"),
+            ]],
+        );
+        let mut rows = vec![row(2, json!("SHARED")), row(3, json!("OBM_ST02"))];
+
+        let outcome = assign(&index, SPANISH, &mut rows);
+
+        assert_eq!(stations(&rows), vec![(2, Value::Null), (3, json!("ST02"))]);
+        assert_eq!(
+            outcome.ambiguous,
+            BTreeMap::from([("shared".to_string(), vec![2])])
+        );
+        assert!(outcome.problem().unwrap().contains(
+            "Station Label \"shared\" is a label of more than one station of ESP25 in the Stations sheet: row(s) 2"
+        ));
+    }
+
+    /// Arctic stations are numbered, and the cells may hold numbers
+    #[test]
+    fn a_numbered_label_is_found_whether_written_as_a_number_or_text() {
+        let index = index_with(
+            vec![vec![
+                Number(2.0),
+                Text("C03"),
+                Text("ARC23"),
+                Number(2.0),
+                Number(2.0),
+            ]],
+            vec![vec![
+                Text("Arctic.xlsx"),
+                Number(2.0),
+                Number(9.0),
+                Text("C03"),
+                Text("ARC23"),
+                Number(2.0),
+            ]],
+        );
+        let mut rows = vec![
+            row(2, json!(2)),
+            row(3, json!(2.0)),
+            row(4, json!("2")),
+            row(5, json!("2.0")),
+        ];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        let expected = vec![
+            (2, json!("2")),
+            (3, json!("2")),
+            (4, json!("2")),
+            (5, json!("2")),
+        ];
+        assert_eq!(stations(&rows), expected);
+        assert_eq!(outcome.by_label, 4);
+    }
+
+    /// A template with two campaigns, as the Arctic one: labels of both are found
+    #[test]
+    fn the_campaigns_are_those_of_the_templates_station_mapping_rows() {
+        let index = index_with(
+            vec![
+                vec![Text("IS1"), Text("C03"), Text("ARC23"), Empty, Text("IS1")],
+                vec![Text("109"), Text("C03"), Text("ARC24"), Empty, Text("109")],
+                vec![
+                    Text("SQI1"),
+                    Text("C01"),
+                    Text("ION25"),
+                    Empty,
+                    Text("SQI1"),
+                ],
+            ],
+            vec![
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(2.0),
+                    Number(9.0),
+                    Text("C03"),
+                    Text("ARC23"),
+                    Text("IS1"),
+                ],
+                vec![
+                    Text("Arctic.xlsx"),
+                    Number(10.0),
+                    Number(19.0),
+                    Text("C03"),
+                    Text("ARC24"),
+                    Text("109"),
+                ],
+                vec![
+                    Text("Ionian.xlsx"),
+                    Number(2.0),
+                    Number(9.0),
+                    Text("C01"),
+                    Text("ION25"),
+                    Text("SQI1"),
+                ],
+            ],
+        );
+        let mut rows = vec![
+            row(2, json!("IS1")),
+            row(10, json!("109")),
+            row(11, json!("SQI1")),
+        ];
+
+        let outcome = assign(&index, "Arctic.xlsx", &mut rows);
+
+        assert_eq!(outcome.campaigns, vec!["ARC23", "ARC24"]);
+        assert_eq!(
+            stations(&rows),
+            vec![(2, json!("IS1")), (10, json!("109")), (11, Value::Null)]
+        );
+    }
+
+    #[test]
+    fn the_run_log_line_says_how_each_station_was_found() {
+        let mut rows = vec![
+            row(2, json!("OBM_ST01")),
+            row(3, json!("N/A")),
+            row(4, json!("N/A")),
+        ];
+
+        let outcome = assign(&valid_index(), SPANISH, &mut rows);
+
+        let expected = "✅ Station found for 3 row(s) (campaign(s) ESP25): 1 by Station Label, 2 by Station mapping row";
+        assert_eq!(outcome.line(), expected);
+    }
+
+    #[test]
+    fn a_sheet_without_a_station_label_column_is_refused() {
+        let mut headers = vec!["Sample Tag".to_string()];
+
+        let refused = valid_index().assign_stations(SPANISH, &mut headers, &mut [], STATION);
+
+        let expected = "The sheet has no \"Station Label\" column, needed to find its stations in the Master data index.";
+        assert_eq!(refused, Err(expected.to_string()));
+    }
+
+    #[test]
+    fn a_file_station_mapping_does_not_name_is_refused() {
+        let mut rows = vec![row(2, json!("OBM_ST01"))];
+
+        let refused =
+            valid_index().assign_stations("Spanish 10.xlsx", &mut headers(), &mut rows, STATION);
+
+        let expected = "The Station mapping sheet of the Master data index has no row for \"Spanish 10.xlsx\", so its campaign is unknown. Check the file name in its source_file column.";
+        assert_eq!(refused, Err(expected.to_string()));
     }
 }
