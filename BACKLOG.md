@@ -298,6 +298,23 @@ Not needed until Biota is imported (see Scope above).
   the new Sample code needs one (the `ESP25` in `ONE-BLUE_C01_ESP25_…`). What should biota samples
   get: a campaign for each station, a special code such as `BIO`, or a code without a campaign?
 
+## Sample imports with the index on the local site (2026-12-10)
+
+Every template was imported twice into the local DKAN with `--index`. Aegean, Iberian Peninsula,
+Irish Sea, North Adriatic, Ionian, Mid-Adriatic and Catalan Coast import, and the second import
+keeps every code (Aegean: the two uploaded files are byte-identical). Still to do:
+
+- [ ] **Spanish Coast: 24 manta-trawl rows have text in number fields** (47 errors): Volume (mL)
+  `30 min / 3 nusos` and Sampling duration - hours such as `12:08 - 12:38` (rows 37, 517, 558,
+  682, 723, 758, 807, 808, 857, 895, 925, 966, …; full list in the run's error log). Data owners:
+  where should the trawl duration go?
+- [ ] **Tyrrhenian Sea: four headers appear twice**: Carbon organic particulate (μg/L), Nitrogen
+  organic particulate (μg/L), Carbon organic dissolved (μmol/L), Nitrogen organic dissolved (mg/L)
+  in columns 35–38 and again in 44–47. Which pair is the right one?
+- [ ] **Arctic: one file holds two campaigns (ARC23, ARC24), which have a dataset each.** An import
+  puts the whole sheet into the one dataset given. Split the file per campaign, or teach the
+  importer to take only the rows of one campaign?
+
 ## Open questions to data owners (Analytical results)
 
 Raised by the unpivoter as "Questions to data owners" in the run logs of 2026-11-07/08. Each needs an answer, then a change to the unpivoter and a re-import of the
