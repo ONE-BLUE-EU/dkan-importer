@@ -12,6 +12,262 @@ Findings from reviewing the code against [ENGINEERING_STANDARDS.md](ENGINEERING_
   latitude 12.0 and then fails validation as a number in a string column. Match whole words, or
   take the coordinate columns from the data dictionary.
 
+## Master data index: sample normalisation
+
+Background: [data/master-data-index-instructions.txt](data/master-data-index-instructions.txt).
+The plan is to give `dkan-importer` the workbook `data/Master data index.xlsx` (the "index") and
+rewrite every Sample row while importing it:
+
+- the Matrix becomes the uniform value from the **Matrix mapping** sheet;
+- the station label becomes a station from the **Stations** sheet, chosen with the **Station mapping** sheet;
+- the Sample code becomes `ONE-BLUE_<case study>_<campaign>_<station>_<matrix code>_<number>`,
+  for example `ONE-BLUE_C01_ESP25_ST01_SW_000001`.
+
+Everything below comes from reading the index and the Spanish Coast template on 2026-12-09.
+
+**Scope (decided 2026-12-09): Biota is left out for now.** The biota templates
+(`DCT_BIOTA_Project_ONEBLUE_IRSA_UNIMI_BIRD_2024.xlsx`, `Sample_Collection_BIOTA.xlsx`) are not
+imported with the index, and questions B1 and B2 wait until they are. One consequence: their 32
+Station mapping rows point to stations that don't exist yet. If the importer checked every
+reference in the index at startup, those rows would stop every import, biota or not. So the
+startup check covers only the Station mapping rows of the template being imported.
+
+### Fix in the workbook: broken characters
+
+Some text in the workbook was saved with the wrong encoding at some point. UTF-8 bytes were read as
+Windows-1252, so `μ` shows up as `Î¼`, `°` as `Â°` and `à` as `Ã`. It matters for two reasons:
+
+- **Matrix mapping is looked up by its text.** A key spelled `Î¼m` will never match a template
+  cell spelled `μm`, so those samples would find no matrix.
+- **Station names are uploaded as they are**, so DKAN would show `St Carles de la RÃ pita`.
+
+Checklist (cells are `Sheet!Cell`). Search and replace in Excel fixes each group:
+
+- [x] **Matrix mapping, A18:A21, A265:A268, A740:A743** (12 cells). Replace `Î¼m` with `μm`,
+  e.g. `Bottom seawater DNA 0.22 Î¼m` → `Bottom seawater DNA 0.22 μm`. Copy the `μ` from the
+  templates themselves: there are two look-alike characters, U+03BC (Greek mu) and U+00B5
+  (micro sign), and the key has to use the same one as the templates.
+- [x] **Stations, D8 and F8**; **Station mapping, G1352 and J1352**: `St Carles de la RÃ pita` →
+  `St Carles de la Ràpita`.
+- [x] **Stations, D57**; **Station mapping, G171**: `Nova IcÃ ria` → `Nova Icària`.
+- [x] **Stations, D64**; **Station mapping, G157**: `Roda de BerÃ` → `Roda de Berà`.
+- [x] **Stations, D66**; **Station mapping, G159**: `PremiÃ Platja` → `Premià Platja`.
+- [x] **Station mapping, K971:L1350** (760 cells, all from
+  `Sample_Collection_AtlOc_IberianPeninsula_FebMar26 Vibrio fischerii.xlsx`). These are the
+  `raw_latitude`/`raw_longitude` columns: replace `Â°` with `°`, e.g. `43Â°45.8368'N` →
+  `43°45.8368'N`. The parsed `latitude`/`longitude` columns (M, N) are fine, so this is cosmetic
+  unless we ever re-parse the raw values.
+
+Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (checked with openpyxl across all four sheets).
+
+### Decided (2026-12-09)
+
+- **Only the Sample sheet is imported.** Analytical results are out of scope for this work, so how
+  they link to samples (by Sample tag or Sample code) doesn't need an answer now.
+- **A sample keeps its own coordinates** (PO, 2026-12-10, replacing the 2026-12-09 decision to
+  use the station's point). The PO will decide later whether to use the station coordinates. So the
+  Stations sheet's coordinates don't block the import. They should still be fixed: ST01 of ESP25
+  (Stations row 67) has longitude 8.99455 and extent 1,122 km, an average that includes the
+  `15.727E` typo; it should be 2.2621. 29 stations are flagged `coordinate_extent_over_5_km_review`.
+- **The sample number registry is a CSV committed to this repository** (e.g.
+  `data/sample-registry.csv`). It records "parent sample X of campaign Y = 000123", is read at
+  every import, extended for new parent samples, and saved only after a successful upload. Numbers
+  are never reused. Scope of the counter (one for the whole project or one per campaign) is still
+  open; one for the project is proposed.
+- **The sub-matrix goes into a new `sub_matrix` field** in the DKAN data dictionary, so the front
+  end can filter on it. Taken from the `submatrix` column of Matrix mapping. The same dictionary
+  change updates the allowed Matrix values to the new ones (Seawater, Sediment, Sea ice, Biota, Snow).
+- **ST01 longitude fixed.** Spanish Coast, Sample sheet, column P, rows 2–4, 6–18 and 20–42 (39
+  cells): `15.727E` → `002 15.727 E`, the format of the other stations (2 + 15.727/60 = 2.2621, where
+  the other ST01 samples are). Done 2026-12-09 locally; the remote file is updated by hand.
+- **"Arctic 2024" is `ARC24`**, as in Stations and Station mapping. Case studies index D12 was
+  `ARC25`. Fixed 2026-12-09 locally and in the remote file.
+- **The index's stations are trusted where it inferred them.** Catalan Coast has Station Label `N/A`
+  in all 24 rows, and the index chose each station from the Sample Tag (`inferred_tag`, e.g.
+  `CEC_Cat_Coast_C1P0` → `C1P0`). Those stations are used as they are.
+- **Rows with matrix `field data` are not imported** (confirmed by the PO 2026-12-10: "they tell us nothing, drop them for now") (Ionian rows 64, 108, 145, 189, 226; North
+  Adriatic rows 104–112). "observation", the word the PO used, doesn't occur in Matrix mapping.
+- **A Sample matrix of `N/A` is filled from the Sample Code before import.** This only affects
+  Spanish Coast rows 38–136 and 138–1078 (1,040 rows): every one of them names its matrix in the Sample
+  Code (943 `seawater`, 97 `sediment`). A row whose matrix can't be found this way is imported as
+  it is. Done 2026-12-09 in the local template (Sample sheet, column R). 18 of these rows are lab blanks ("MiliQ water control") and become Seawater, like the 3
+  other control rows in that file and "Control water" in Matrix mapping.
+- **Matrix values are matched ignoring capitals and surrounding spaces.** Matrix mapping has
+  `Sediment`/`sediment` (A458, A760) and `Surface Seawater`/`Surface seawater` (A738, A739), each
+  pair with the same values. The importer refuses an index where two keys differ only in case but
+  map to different values.
+
+### Template check (2026-12-09)
+
+Every Sample sheet we will import (the 10 non-biota templates in `data/`) was compared with the
+index, with [scripts/check_templates.py](scripts/check_templates.py) (its docstring says how to
+run it; re-run it after the PO's fixes). Row numbers below are Excel row numbers in each
+template's Sample sheet.
+
+| Template | Rows | Station mapping fits? | Problems |
+| --- | ---: | --- | --- |
+| `DCT_Project_ONEBLUE_Ionian_SeaWater_Nov2026.xlsx` | 243 | yes | `field data` rows, skipped; duplicate Sample Tags (PO 4) |
+| `DCT_Project_ONEBLUE__Mid_Adriatic_SeaWater_nov2026.xlsx` | 237 | yes | duplicate Sample Tags (PO 4) |
+| `IrishSea_Sample_Collection&Results 1.xlsx` | 152 | yes | none |
+| `Sample_Collection_Aegean_06Mar2025.xlsx` | 491 | yes | 24 blank Sample Codes (PO 5) |
+| `Sample_Collection_AtlOc_IberianPeninsula_FebMar26 final.xlsx` | 2,441 | yes (file name in the index fixed) | duplicate Sample Tags (PO 4) |
+| `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx` | 2,018 | **no**, from row 1152 (PO 3) | `N/A` matrix, filled from the Sample Code; ST01 longitude, fixed; duplicate Sample Tag (PO 4) |
+| `Sample_Collection_North_Adriatic_28July2025.xlsx` | 312 | yes | `field data` rows, skipped |
+| `Sample_Collection_Tyrrhenian Sea_DAB.xlsx` | 481 | yes | none |
+| `Sample_Collection&Results_Arctic 1.xlsx` | 452 | yes | campaign code `ARC24`, fixed |
+| `Sample_Collection&Results_CatCoast_March.xlsx` | 24 | yes | no Station Labels, no Sample Codes (stations from the index; PO 5) |
+
+What is fine everywhere:
+- **Every Sample matrix value in every template is in Matrix mapping** (after ignoring case and
+  spaces), so no template stops on an unknown matrix.
+- **Looking a station up by its label works**: every Station Label in every template is found in
+  the Stations sheet's `source_station_labels`, and none points to two stations. Only rows whose
+  label is `N/A` can't be looked up (Spanish Coast rows 2–1078, all of Catalan Coast).
+- The ten templates cover all the non-biota files listed in Station mapping.
+
+Fix in the index (us, no PO needed):
+- [x] Station mapping column A, Iberian Peninsula: `… Vibrio fischerii.xlsx` → `… final.xlsx`
+  (rows 871–1350; all 2,441 template rows still match). Done 2026-12-09 in the local copy.
+- [ ] Station mapping column A, Spanish Coast: `Sample_Collection&Results_MedSea_SpanishCoast_JulAug25 1.xlsx` →
+  `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx`, after PO 3 is settled.
+- [x] `data/Sample_Collection&Results_Arctic 1 (1).xlsx`, a byte-for-byte copy of
+  `Sample_Collection&Results_Arctic 1.xlsx`, deleted.
+
+### For the PO
+
+Sent to the PO on 2026-12-09, as a reply in the "[ONE-BLUE] Sample catalogue" email thread, with
+the same numbering. **Answered 2026-12-10**; each answer is under its question.
+
+- [x] **1. Station IDs repeat across campaigns. What goes into the station field?**
+  `ST01`–`ST26` exist in Spanish Coast 2025 (C01/ESP25) and in Iberian Peninsula 2026 (C02/IBR26),
+  and they are different places. Should the DKAN station field hold just `ST01` (the front end
+  then also needs the campaign to find the station) or a unique value such as `ESP25_ST01`?
+  Related: station IDs don't share one format. Spanish Coast uses `ST01`, Arctic plain numbers
+  (`2`, `109`) and `IS1`, Ionian `SQI1`. They all end up in the new Sample code, e.g.
+  `ONE-BLUE_C03_ARC23_109_SW_000001`. Is that acceptable?
+
+  **Answer (PO):** leave it as it is. The station field holds the station ID as it is (`ST01`,
+  `109`, `SQI1`); stations don't need to be identified on their own across campaigns. The IDs go
+  into the new Sample code unchanged.
+
+- [x] **2. What makes rows one "parent sample"?**
+  The new code ends in a number shared by a parent sample and its sub-samples. The templates use
+  different Sample code styles:
+  - **one code per bottle**: e.g. `..._ST01-S_PFAS-A`, `..._ST01-S_PFAS-B`, `..._ST01-S_CHEM-A`.
+    The parent is only implied by the shared part, `ST01-S`;
+  - **one code shared by several bottles**, with the Sample Tag telling the bottles apart: e.g. 18
+    Spanish Coast rows share `ONE-BLUE_ICM-CSIC_MedSP_seawater_OBM_ST01_45863,6215277778`. The
+    trailing number is an Excel date turned into text.
+
+  Ionian, Mid-Adriatic, North Adriatic and Tyrrhenian use shared codes. Three templates use both
+  styles: Aegean (own codes in rows 2–137, shared after), Iberian Peninsula (own codes mostly up
+  to row 1122, shared after) and Spanish Coast (own codes in rows 2–1078, shared after).
+  Irish Sea and Arctic give every row its own code, with nothing linking rows. Catalan Coast has
+  no Sample Codes at all (see 9).
+
+  How should we tell which rows belong to the same parent sample? Is it acceptable for a template
+  with no grouping (Irish Sea, Arctic) to give every row its own number?
+
+  **Answer (PO):** there is no clear rule. Group by extra fields: Latitude/Longitude, Date of
+  sampling start and perhaps the station. Where many rows repeat those columns and their Codes are
+  similar, group the Codes into one parent sample and keep the Tags as they are.
+
+  **Still open: turn this into a rule the importer can apply.** Tried on 2026-12-10 with key
+  (Station Label, Sample matrix, Date of sampling start, Latitude, Longitude):
+  - **Shared-code templates: the key gives exactly the code groups** (Ionian 16, Mid-Adriatic 15,
+    North Adriatic 23, Tyrrhenian 44; no group mixes codes, no code is split).
+  - **Per-bottle templates: the key alone is too coarse.** Surface and bottom bottles share date and
+    position, so Iberian Peninsula ST01 on 2026-02-25 becomes one group of 24 codes, `…ST01-S…`
+    and `…ST01-bottom…` together (148 groups for 1,165 codes; Spanish Coast 169 for 1,178). Adding
+    Depth doesn't fix it: it splits 80 Spanish Coast shared codes that cover several depths. So the
+    "similar Codes" part is needed, e.g. the code with its bottle suffix removed (`ST01-S`, `ST01-B`).
+  - **Irish Sea and Arctic do group** under his rule: Irish Sea 152 rows → 10 groups (e.g. `Dublin 1`,
+    2024-06-10: `IR01C01`, `IR01F01`, `IR01M01`, `IR01S01`, … 17 rows); Arctic 452 → 103.
+
+- [x] **3. Station mapping no longer fits the Spanish Coast template from row 1152.**
+  Station mapping finds each sample's station by file name and row numbers ("rows 1152–1153 of
+  file X → station ST01"). For Spanish Coast it was built from an older copy,
+  `Sample_Collection&Results_MedSea_SpanishCoast_JulAug25 1.xlsx`, which had 2,280 rows. The copy
+  we'll import has 2,019.
+  - **Rows 2–1151 still fit.** Rows 2–1078 have no Station Label, but the station Station mapping
+    gives each of them agrees with the station number in its Sample code (all 1,077 rows).
+  - **Rows 1152–2019 (868 rows) don't.** Station mapping says row 1152 is `EXP_BACO`, but row
+    1152 is `OBM_ST01_LSURF_FIS`. Rows were removed or reordered, not simply shifted. The
+    261 `unresolved` rows (labels `EXP_BACO…`, Station mapping rows 312–317, 344–349, 480–518) are
+    gone from the current template: "BACO" appears only in the description of rows 1602, 1605,
+    1673 and 1676 ("t0 experiment surf-deep BACO").
+
+  Options:
+  - **a. Find the station by its label (proposed).** Look up the row's Station Label (e.g.
+    `OBM_ST01`) in the Stations sheet (`N/A; OBM_ST01; ST1` → ST01). This works for every labelled
+    row in every template, whatever the row order. Rows labelled `N/A` (Spanish Coast 2–1078,
+    Catalan Coast) would still use Station mapping's row numbers, which fit for those rows today.
+  - **b. Rebuild the row numbers.** Redo the Spanish Coast part of Station mapping against the
+    current template. It breaks again whenever the template changes. To catch that, the importer
+    would compare each row's label with the mapping and stop if they differ.
+
+  **Answer (PO):** option a, look the station up by its label. He also says he corrected the
+  Spanish Coast part of the index ("I had made a mistake"). Re-downloaded 2026-12-10: the only
+  changes are Case studies index D12 (`ARC24`, ours) and **E2, the Spanish Coast "Samples" link**,
+  which now points to another Google spreadsheet (`1zZNSU…` instead of `1SWxeI…`). Station mapping
+  is unchanged, so rows 1152–2019 still don't fit it. That doesn't matter with the label lookup:
+  Station mapping is only needed for the unlabelled rows 2–1078, which still fit (all 1,077 agree
+  with the station in their Sample Code). To check: the new link is
+  `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx`.
+
+- [x] **4. Some Sample Tags are used twice.**
+  The PO wants Sample Tags kept unchanged so records stay recognisable, so a tag should identify one
+  row. These tags appear on two rows:
+  - Ionian, 9 tags: the same tag on a seawater row and on a sediment row, e.g. `SQI2 Metals 1/3` on
+    rows 36 (seawater) and 39 (bottom sediment); the same pattern for `SQI2/SQI4/…  Metals 1/3…3/3`;
+  - Mid-Adriatic, 9 tags, same pattern: e.g. `HR2 Metals 1/3` on rows 35 (seawater) and 38 (bottom
+    sediment);
+  - Iberian Peninsula: `OBA-ST09-S-PFAS-BLK` on rows 229 and 233 (Sample Codes `…ST09-S_PFAS-BLK`
+    and `…ST09-S_CHEM-BLK`, so row 233 looks like it should be `…CHEM-BLK`); `OBA-ST13-S-TOXI` on
+    rows 333 and 341 (same Sample Code);
+  - Spanish Coast: `OBM-ST18-MT-MPLs` on rows 758 and 807 (same Sample Code).
+
+  Should these be fixed in the templates? Should the importer refuse a template with a repeated tag?
+
+  **Answer (PO):** import them as they are, as long as the pair (Sample Tag, Sample Code) is
+  unique. Keep a note for when the Analytical results are imported again: match each result to its
+  sample carefully (see the Analytical results section).
+
+  **The pair is not unique in two places** (checked 2026-12-10), so his condition fails there:
+  - `Sample_Collection_AtlOc_IberianPeninsula_FebMar26 final.xlsx`, rows 333 and 341: tag
+    `OBA-ST13-S-TOXI`, code `ONE-BLUE_ICM_AtlOcIP_seawater_ST13-S-TOXI` on both. Different samples:
+    "Surface water 5 m" (depth 5) and "DCM" (depth 15).
+  - `Sample_Collection_MedSea_SpanishCoast_JulAug25 10.xlsx`, rows 758 and 807: tag
+    `OBM-ST18-MT-MPLs`, code `ONE-BLUE_ICM_MedSP_seawater_ST18-MT-MPLs` on both. Different positions
+    (a transect `37 31.928 N - 37 29.796 N` and the point `37 20.653 N`).
+  Needs a fix in the templates, or a decision from the PO.
+
+- [x] **5. Rows without a Sample Code.**
+  - Aegean: 24 rows between 144 and 439, e.g. tag `OB1-BW-SPE-ANT-1`, station `OB1`;
+  - Catalan Coast: all 24 rows.
+
+  The new Sample code is generated anyway, so a missing original code only matters for grouping
+  sub-samples (question 2). Should these rows each be their own parent sample, or can the codes be
+  filled in?
+
+  **Answer (PO):** each row gets its own number, especially when its Lat/Lon, Date of sampling
+  and station are unique. (Aegean has 4 groups of blank-code rows that share all of those, e.g.
+  6 rows at OB1, bottom seawater, 2025-01-08 09:54:32, rows from 144. Own number each, as he says.)
+
+### Deferred: Biota
+
+Not needed until Biota is imported (see Scope above).
+
+- [ ] **B1. Biota station IDs have a different spelling in each sheet. (PO)**
+  Station mapping refers to biota stations as `BIO-C01-BAL-01`, `BIO-C02-IBR-02`, …, but the
+  Stations sheet lists them as `BAL-01`, `IBR-02`, …. That's 32 Station mapping rows (2–9 and
+  1351–1374, files `DCT_BIOTA_Project_ONEBLUE_IRSA_UNIMI_BIRD_2024.xlsx` and
+  `Sample_Collection_BIOTA.xlsx`). Which spelling is correct?
+- [ ] **B2. Biota stations have no campaign. (PO)**
+  Rows 2–31 of the Stations sheet (ADR-01 … UNC-01, IBR-01 …) have an empty `campaign_code`, but
+  the new Sample code needs one (the `ESP25` in `ONE-BLUE_C01_ESP25_…`). What should biota samples
+  get: a campaign for each station, a special code such as `BIO`, or a code without a campaign?
+
 ## Open questions to data owners (Analytical results)
 
 Raised by the unpivoter as "Questions to data owners" in the run logs of 2026-11-07/08. Each needs an answer, then a change to the unpivoter and a re-import of the
@@ -35,6 +291,11 @@ the assumption described.
 - [ ] **ng/L rows with no Limit of detection and no Limit of quantification are not imported**,
   because without either limit their results can't be characterised. Should they be imported, and if
   so, how? 69 cells, Arctic Ocean 2023, Analytical results (I).
+- [ ] **When the Analytical results are imported again, match each result to its sample by
+  Sample Tag and Sample Code together** (PO, 2026-12-10). A Sample Tag alone can belong to two
+  samples: 9 tags in `DCT_Project_ONEBLUE_Ionian_SeaWater_Nov2026.xlsx` and 9 in
+  `DCT_Project_ONEBLUE__Mid_Adriatic_SeaWater_nov2026.xlsx` are on a seawater row and a sediment
+  row. See "For the PO", question 4.
 
 ## Done (2026-10-03)
 
