@@ -207,7 +207,15 @@ dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
 
 The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
 
-For now the index is only checked: the rows are imported as written. Normalising them is planned in [BACKLOG.md](../../BACKLOG.md).
+What it changes in each row (not with `--unpivot`):
+
+- **Sample matrix** becomes the matrix the Matrix mapping sheet gives it, ignoring capitals and surrounding spaces: `Bottom seawater` → `Seawater`.
+- **The sub-matrix** (`bottom`, or nothing) goes to the data dictionary field named `sub_matrix`, which the dictionary must have; the run stops before reading the sheet otherwise.
+- **Rows the index says are not samples** (a matrix value with no matrix, such as `field data` or `N/A`) are left out, and their rows listed in the run log.
+- **A matrix value the index does not have** stops the run, listing its rows with the validation errors.
+- A blank matrix is left blank, for the data dictionary to accept or refuse.
+
+The run log lists each value written, what it became, and in how many rows. Stations and the new Sample code are planned in [BACKLOG.md](../../BACKLOG.md).
 
 ### Merging several sheets
 

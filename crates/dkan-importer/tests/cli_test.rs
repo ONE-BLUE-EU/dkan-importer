@@ -426,3 +426,17 @@ fn the_run_log_in(dir: &Path) -> PathBuf {
         _ => panic!("expected one run log in {}: {logs:?}", dir.display()),
     }
 }
+
+/// The index normalises Sample sheets; an unpivoted sheet holds analytical results
+#[test]
+fn index_with_unpivot_is_refused() {
+    let output = run(&[
+        "--index",
+        "Master data index.xlsx",
+        "--unpivot",
+        "--headers-column",
+        "Sample Tag",
+    ]);
+
+    assert_usage_error(&output, "--index");
+}

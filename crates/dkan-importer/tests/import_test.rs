@@ -1015,6 +1015,13 @@ fn index_workbook() -> Vec<u8> {
                     Text("submatrix"),
                 ],
                 vec![Text("seawater"), Text("Seawater"), Text("SW"), Empty],
+                vec![
+                    Text("bottom seawater"),
+                    Text("Seawater"),
+                    Text("SW"),
+                    Text("bottom"),
+                ],
+                vec![Text("field data"), Empty, Empty, Empty],
             ],
         ),
         (
@@ -1067,27 +1074,118 @@ fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
     )
 }
 
-/// For now the index is only checked: the rows are uploaded as written
-#[test]
-fn an_index_is_named_at_the_top_and_summarised_and_the_rows_are_uploaded_as_written() {
-    let mut environment = environment(valid_sheet(), dkan(None, None));
-    environment.index = Some(index_workbook());
+/// A Sample sheet's data dictionary with the field receiving the sub-matrix
+fn index_dictionary(with_sub_matrix: bool) -> Value {
+    let mut fields = vec![
+        json!({"name": "sample_id", "title": "Sample ID", "type": "string",
+               "constraints": {"required": true}}),
+        json!({"name": "sample_matrix", "title": "Sample matrix", "type": "string"}),
+    ];
+    if with_sub_matrix {
+        fields.push(json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}));
+    }
+    json!({"title": "Samples", "fields": fields})
+}
 
-    let outcome = run_import(&import_with_index(), environment);
+fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
+    let mut sheet = vec![vec![Text("Sample ID"), Text("Sample matrix")]];
+    sheet.extend(rows);
+    test_workbook(&sheet)
+}
+
+fn index_environment(sheet: Vec<u8>, with_sub_matrix: bool) -> FakeEnvironment {
+    let mut dkan = dkan(None, None);
+    dkan.dictionary = index_dictionary(with_sub_matrix);
+    let mut environment = environment(sheet, dkan);
+    environment.index = Some(index_workbook());
+    environment
+}
+
+#[test]
+fn an_index_normalises_the_matrix_and_leaves_out_what_is_not_a_sample() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("Bottom Seawater")],
+        vec![Text("S2"), Text("field data")],
+        vec![Text("S3"), Text("seawater")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, true));
 
     assert_eq!(outcome.error, None);
+    let csv = "sample_id,sample_matrix,sub_matrix\nS1,Seawater,bottom\nS3,Seawater,\n";
+    let expected = vec![(CSV_FILE_NAME.to_string(), csv.to_string())];
+    assert_eq!(outcome.saved_csv, expected);
     let summary =
-        "✅ Master data index: 1 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)\n";
+        "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)\n";
     let top = header_with_index(DATASET_TITLE, "Samples");
     assert!(
         outcome.log.starts_with(&format!("{top}{summary}")),
         "{}",
         outcome.log
     );
-    assert!(outcome.stdout.starts_with(summary), "{}", outcome.stdout);
-    let expected = vec![(CSV_FILE_NAME.to_string(), VALID_CSV.to_string())];
-    assert_eq!(outcome.saved_csv, expected);
-    assert!(outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+    let normalised = "✅ Sample matrix normalised with the Master data index in 2 row(s)
+  \"Bottom Seawater\" → Seawater, sub-matrix \"bottom\": 1 row(s)
+  \"seawater\" → Seawater, no sub-matrix: 1 row(s)
+  \"field data\" is not a sample in the Master data index: row(s) 3 left out
+";
+    assert!(outcome.log.contains(normalised), "{}", outcome.log);
+    assert!(
+        outcome
+            .stdout
+            .contains("✅ Sample matrix normalised with the Master data index in 2 row(s)\n"),
+        "{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn a_dictionary_without_the_sub_matrix_field_stops_the_run_before_the_upload() {
+    let sheet = matrix_sheet(vec![vec![Text("S1"), Text("seawater")]]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, false));
+
+    let expected = "The data dictionary has no field named \"sub_matrix\", which receives the sub-matrix when importing with the Master data index. Add it to the data dictionary and try again.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("seawater")],
+        vec![Text("S2"), Text("Snow")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, true));
+
+    let expected = "1 Sample matrix value(s) are not in the Master data index. Add them to its Matrix mapping sheet, or correct the rows, and try again:
+  \"Snow\": row(s) 3";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+    assert_eq!(
+        outcome.calls,
+        vec![Call::CheckLogin, dataset_title(), data_dictionary()]
+    );
+}
+
+#[test]
+fn a_sheet_without_a_sample_matrix_column_stops_the_run_with_an_index() {
+    let mut environment = index_environment(valid_sheet(), true);
+    environment.dkan.as_mut().unwrap().dictionary = json!({
+        "title": "Samples",
+        "fields": [
+            {"name": "sample_id", "title": "Sample ID", "type": "string"},
+            {"name": "depth", "title": "Depth", "type": "number"},
+            {"name": "sub_matrix", "title": "Sub matrix", "type": "string"},
+        ],
+    });
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "The sheet has no \"Sample matrix\" column, needed to normalise it with the Master data index.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
 }
 
 #[test]

@@ -1558,6 +1558,23 @@ impl ExcelValidator {
         &self.sheet_name
     }
 
+    /// Normalise the Sample matrix of the rows with `index`, the sub-matrix going to
+    /// `sub_matrix_field`; see [`crate::master_index::MasterIndex::normalise_matrix`]. A value
+    /// the index lacks is a problem that stops the run once the rows are validated, reported with
+    /// the validation errors.
+    pub fn normalise_matrix(
+        &mut self,
+        index: &crate::master_index::MasterIndex,
+        sub_matrix_field: &str,
+    ) -> std::result::Result<crate::master_index::MatrixNormalised, String> {
+        let outcome =
+            index.normalise_matrix(&mut self.headers, &mut self.rows, sub_matrix_field)?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
+    }
+
     /// The CSV record of a parsed row: one value per header, in header order
     fn csv_record(&self, json_obj: &Map<String, Value>) -> Vec<String> {
         let mut csv_record: Vec<String> = Vec::new();

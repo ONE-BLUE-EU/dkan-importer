@@ -11,14 +11,21 @@
 //! Whether the index fits a template, for example whether a station it maps rows to exists, is
 //! checked for that template's rows only: the index also covers templates not imported yet.
 
+use crate::excel_validator::ParsedExcelRow;
 use calamine::{Data, Range, Reader, Xlsx};
-use std::collections::HashMap;
+use serde_json::Value;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 
 pub const MATRIX_MAPPING_SHEET: &str = "Matrix mapping";
 pub const STATIONS_SHEET: &str = "Stations";
 pub const STATION_MAPPING_SHEET: &str = "Station mapping";
+
+/// The column of a Sample sheet with the matrix as the template writes it, normalised in place
+pub const SAMPLE_MATRIX_FIELD: &str = "Sample matrix";
+/// The name of the data dictionary field that receives the sub-matrix
+pub const SUB_MATRIX_FIELD_NAME: &str = "sub_matrix";
 
 /// What a Sample matrix written in a template stands for
 #[derive(Debug, Clone, PartialEq)]
@@ -484,9 +491,174 @@ fn read_station_mapping(sheet: &Sheet, problems: &mut Vec<String>) -> Vec<Mapped
     mapping
 }
 
+/// What normalising the Sample matrix of a sheet's rows did; see [`MasterIndex::normalise_matrix`]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatrixNormalised {
+    /// The rows normalised, counted by the value written and the matrix and sub-matrix it became
+    pub normalised: BTreeMap<(String, String, Option<String>), usize>,
+    /// The rows left out because the index says their value is not a sample, by value written
+    pub left_out: BTreeMap<String, Vec<usize>>,
+    /// The rows whose value the index does not have, by value written: they stop the run
+    pub unknown: BTreeMap<String, Vec<usize>>,
+}
+
+/// Row numbers as runs, such as "64, 104-112"
+fn row_list(rows: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &row in rows {
+        match runs.last_mut() {
+            Some((_, end)) if end.checked_add(1) == Some(row) => *end = row,
+            _ => runs.push((row, row)),
+        }
+    }
+    runs.iter()
+        .map(|&(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl MatrixNormalised {
+    /// The rows normalised
+    pub fn count(&self) -> usize {
+        self.normalised
+            .values()
+            .fold(0, |sum, n| sum.saturating_add(*n))
+    }
+
+    /// For the run log: each value written, what it became and in how many rows; then the rows
+    /// left out
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .normalised
+            .iter()
+            .map(|((written, matrix, submatrix), rows)| {
+                let submatrix = submatrix
+                    .as_deref()
+                    .map_or("no sub-matrix".to_string(), |s| {
+                        format!("sub-matrix \"{s}\"")
+                    });
+                format!("  \"{written}\" → {matrix}, {submatrix}: {rows} row(s)")
+            })
+            .collect();
+        lines.extend(self.left_out.iter().map(|(written, rows)| {
+            format!(
+                "  \"{written}\" is not a sample in the Master data index: row(s) {} left out",
+                row_list(rows)
+            )
+        }));
+        lines
+    }
+
+    /// What stops the run, if anything: the values the index does not have, with their rows
+    pub fn problem(&self) -> Option<String> {
+        (!self.unknown.is_empty()).then(|| {
+            format!(
+                "{} Sample matrix value(s) are not in the Master data index. Add them to its {MATRIX_MAPPING_SHEET} sheet, or correct the rows, and try again:\n  {}",
+                self.unknown.len(),
+                self.unknown
+                    .iter()
+                    .map(|(written, rows)| format!("\"{written}\": row(s) {}", row_list(rows)))
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            )
+        })
+    }
+}
+
+impl MasterIndex {
+    /// Replace the [`SAMPLE_MATRIX_FIELD`] of each row with the matrix the index gives it, and
+    /// set `sub_matrix_field` to its sub-matrix (`null` when it has none), adding that column
+    /// after the matrix when `headers` lacks it. Rows whose value is not a sample are removed.
+    /// Rows with a blank matrix are kept as they are, for the data dictionary to judge. Rows with
+    /// a value the index lacks are kept as they are and listed. Refused when the rows have no
+    /// [`SAMPLE_MATRIX_FIELD`] column.
+    pub fn normalise_matrix(
+        &self,
+        headers: &mut Vec<String>,
+        rows: &mut Vec<ParsedExcelRow>,
+        sub_matrix_field: &str,
+    ) -> Result<MatrixNormalised, String> {
+        let Some(position) = headers.iter().position(|h| h == SAMPLE_MATRIX_FIELD) else {
+            return Err(format!(
+                "The sheet has no \"{SAMPLE_MATRIX_FIELD}\" column, needed to normalise it with the Master data index."
+            ));
+        };
+        if !headers.iter().any(|h| h == sub_matrix_field) {
+            headers.insert(position.saturating_add(1), sub_matrix_field.to_string());
+        }
+        let mut outcome = MatrixNormalised::default();
+        rows.retain_mut(|(row_number, row)| {
+            let written = match row.get(SAMPLE_MATRIX_FIELD) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+                Some(other) => Some(other.to_string()),
+            };
+            let Some(written) = written else {
+                row.insert(sub_matrix_field.to_string(), Value::Null);
+                return true;
+            };
+            match self.matrix(&written) {
+                Some(MatrixEntry::Matrix(matrix)) => {
+                    row.insert(
+                        SAMPLE_MATRIX_FIELD.to_string(),
+                        Value::String(matrix.name.clone()),
+                    );
+                    row.insert(
+                        sub_matrix_field.to_string(),
+                        matrix.submatrix.clone().map_or(Value::Null, Value::String),
+                    );
+                    let count = outcome
+                        .normalised
+                        .entry((written, matrix.name.clone(), matrix.submatrix.clone()))
+                        .or_default();
+                    *count = count.saturating_add(1);
+                    true
+                }
+                Some(MatrixEntry::NotASample) => {
+                    outcome
+                        .left_out
+                        .entry(written)
+                        .or_default()
+                        .push(*row_number);
+                    false
+                }
+                None => {
+                    row.insert(sub_matrix_field.to_string(), Value::Null);
+                    outcome
+                        .unknown
+                        .entry(written)
+                        .or_default()
+                        .push(*row_number);
+                    true
+                }
+            }
+        });
+        Ok(outcome)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_lists_join_consecutive_rows() {
+        let cases: [(&[usize], &str); 4] = [
+            (&[], ""),
+            (&[64], "64"),
+            (&[64, 108, 145], "64, 108, 145"),
+            (&[2, 3, 4, 7, 9, 10], "2-4, 7, 9-10"),
+        ];
+        for (rows, expected) in cases {
+            assert_eq!(row_list(rows), expected, "{rows:?}");
+        }
+    }
 
     #[test]
     fn column_letters_follow_excel() {

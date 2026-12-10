@@ -499,3 +499,212 @@ fn the_refusal_lists_each_problem_on_its_own_line() {
     let expected = "The Master data index cannot be used:\n  - first\n  - second";
     assert_eq!(refusal.to_string(), expected);
 }
+
+mod normalise_matrix {
+    use super::valid_index;
+    use excel_core::master_index::MatrixNormalised;
+    use excel_core::serde_json::{Map, Value, json};
+    use std::collections::BTreeMap;
+
+    const SUB: &str = "Sub matrix";
+
+    fn headers() -> Vec<String> {
+        vec![
+            "Sample Tag".to_string(),
+            "Sample matrix".to_string(),
+            "Depth".to_string(),
+        ]
+    }
+
+    fn row(number: usize, tag: &str, matrix: Value) -> (usize, Map<String, Value>) {
+        let mut row = Map::new();
+        row.insert("Sample Tag".to_string(), json!(tag));
+        row.insert("Sample matrix".to_string(), matrix);
+        row.insert("Depth".to_string(), json!(5));
+        (number, row)
+    }
+
+    /// The tag, matrix and sub-matrix of each row left, by row number
+    fn kept(rows: &[(usize, Map<String, Value>)]) -> Vec<(usize, Value, Value, Value)> {
+        rows.iter()
+            .map(|(n, r)| {
+                let get = |k: &str| r.get(k).cloned().unwrap_or(json!("(absent)"));
+                (*n, get("Sample Tag"), get("Sample matrix"), get(SUB))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_value_becomes_the_index_matrix_and_sub_matrix() {
+        let mut headers = headers();
+        let mut rows = vec![
+            row(2, "A", json!("Bottom seawater")),
+            row(3, "B", json!(" SEDIMENT ")),
+            row(4, "C", json!("bottom seawater")),
+        ];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        let expected = vec![
+            (2, json!("A"), json!("Seawater"), json!("bottom")),
+            (3, json!("B"), json!("Sediment"), Value::Null),
+            (4, json!("C"), json!("Seawater"), json!("bottom")),
+        ];
+        assert_eq!(kept(&rows), expected);
+        let normalised = BTreeMap::from([
+            (
+                (
+                    "Bottom seawater".to_string(),
+                    "Seawater".to_string(),
+                    Some("bottom".to_string()),
+                ),
+                1,
+            ),
+            (("SEDIMENT".to_string(), "Sediment".to_string(), None), 1),
+            (
+                (
+                    "bottom seawater".to_string(),
+                    "Seawater".to_string(),
+                    Some("bottom".to_string()),
+                ),
+                1,
+            ),
+        ]);
+        let expected = MatrixNormalised {
+            normalised,
+            ..MatrixNormalised::default()
+        };
+        assert_eq!(outcome, expected);
+        assert_eq!(outcome.count(), 3);
+        assert_eq!(outcome.problem(), None);
+    }
+
+    #[test]
+    fn the_sub_matrix_column_goes_after_the_matrix() {
+        let mut headers = headers();
+        let mut rows = vec![row(2, "A", json!("sediment"))];
+
+        valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        assert_eq!(headers, vec!["Sample Tag", "Sample matrix", SUB, "Depth"]);
+    }
+
+    #[test]
+    fn a_sub_matrix_column_already_in_the_sheet_is_not_added_twice() {
+        let mut headers = headers();
+        headers.push(SUB.to_string());
+        let mut rows = vec![row(2, "A", json!("Bottom seawater"))];
+
+        valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        assert_eq!(headers, vec!["Sample Tag", "Sample matrix", "Depth", SUB]);
+        assert_eq!(kept(&rows)[0].3, json!("bottom"));
+    }
+
+    #[test]
+    fn rows_that_are_not_samples_are_left_out_and_listed() {
+        let mut headers = headers();
+        let mut rows = vec![
+            row(2, "A", json!("sediment")),
+            row(64, "obs-1", json!("field data")),
+            row(65, "obs-2", json!("Field data")),
+            row(66, "obs-3", json!("field data")),
+        ];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        assert_eq!(
+            kept(&rows),
+            vec![(2, json!("A"), json!("Sediment"), Value::Null)]
+        );
+        let left_out = BTreeMap::from([
+            ("field data".to_string(), vec![64, 66]),
+            ("Field data".to_string(), vec![65]),
+        ]);
+        assert_eq!(outcome.left_out, left_out);
+        assert_eq!(outcome.problem(), None);
+    }
+
+    #[test]
+    fn a_value_the_index_lacks_is_kept_as_written_and_stops_the_run() {
+        let mut headers = headers();
+        let mut rows = vec![
+            row(2, "A", json!("Snow")),
+            row(3, "B", json!("sediment")),
+            row(4, "C", json!("Snow")),
+            row(5, "D", json!("Snow")),
+            row(9, "E", json!("Ice")),
+        ];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        assert_eq!(kept(&rows)[0], (2, json!("A"), json!("Snow"), Value::Null));
+        assert_eq!(rows.len(), 5);
+        let expected = "2 Sample matrix value(s) are not in the Master data index. Add them to its Matrix mapping sheet, or correct the rows, and try again:
+  \"Ice\": row(s) 9
+  \"Snow\": row(s) 2, 4-5";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
+    }
+
+    /// Whether a matrix is required is the data dictionary's to say
+    #[test]
+    fn a_blank_matrix_is_kept_as_it_is() {
+        let mut headers = headers();
+        let mut rows = vec![row(2, "A", Value::Null), row(3, "B", json!("  "))];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        let expected = vec![
+            (2, json!("A"), Value::Null, Value::Null),
+            (3, json!("B"), json!("  "), Value::Null),
+        ];
+        assert_eq!(kept(&rows), expected);
+        assert_eq!(outcome, MatrixNormalised::default());
+    }
+
+    #[test]
+    fn a_sheet_without_a_sample_matrix_column_is_refused() {
+        let mut headers = vec!["Sample Tag".to_string()];
+        let mut rows = Vec::new();
+
+        let refused = valid_index().normalise_matrix(&mut headers, &mut rows, SUB);
+
+        let expected = "The sheet has no \"Sample matrix\" column, needed to normalise it with the Master data index.";
+        assert_eq!(refused, Err(expected.to_string()));
+        assert_eq!(headers, vec!["Sample Tag"]);
+    }
+
+    #[test]
+    fn the_log_lines_say_what_each_value_became_and_which_rows_were_left_out() {
+        let mut headers = headers();
+        let mut rows = vec![
+            row(2, "A", json!("Bottom seawater")),
+            row(3, "B", json!("Bottom seawater")),
+            row(4, "C", json!("sediment")),
+            row(5, "D", json!("field data")),
+        ];
+
+        let outcome = valid_index()
+            .normalise_matrix(&mut headers, &mut rows, SUB)
+            .unwrap();
+
+        let expected = vec![
+            "  \"Bottom seawater\" → Seawater, sub-matrix \"bottom\": 2 row(s)",
+            "  \"sediment\" → Sediment, no sub-matrix: 1 row(s)",
+            "  \"field data\" is not a sample in the Master data index: row(s) 5 left out",
+        ];
+        assert_eq!(outcome.lines(), expected);
+    }
+}

@@ -90,7 +90,9 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
 - **A Sample matrix of `N/A` is filled from the Sample Code before import.** This only affects
   Spanish Coast rows 38–136 and 138–1078 (1,040 rows): every one of them names its matrix in the Sample
   Code (943 `seawater`, 97 `sediment`). A row whose matrix can't be found this way is imported as
-  it is. Done 2026-12-09 in the local template (Sample sheet, column R). 18 of these rows are lab blanks ("MiliQ water control") and become Seawater, like the 3
+  it is. Done 2026-12-09 in the local template (Sample sheet, column R). **Changed 2026-12-10:** the index maps
+  `N/A` to no matrix, like `field data`, so the importer now leaves such rows out (and lists them)
+  instead of importing them as written. No template we import has an `N/A` matrix left. 18 of these rows are lab blanks ("MiliQ water control") and become Seawater, like the 3
   other control rows in that file and "Control water" in Matrix mapping.
 - **Matrix values are matched ignoring capitals and surrounding spaces.** Matrix mapping has
   `Sediment`/`sediment` (A458, A760) and `Surface Seawater`/`Surface seawater` (A738, A739), each
