@@ -433,10 +433,27 @@ fn index_with_unpivot_is_refused() {
     let output = run(&[
         "--index",
         "Master data index.xlsx",
+        "--registry",
+        "sample-registry.csv",
         "--unpivot",
         "--headers-column",
         "Sample Tag",
     ]);
+
+    assert_usage_error(&output, "cannot be used with");
+}
+
+/// The Sample codes the index gives need the registry's numbers
+#[test]
+fn index_without_registry_is_refused() {
+    let output = run(&["--index", "Master data index.xlsx"]);
+
+    assert_usage_error(&output, "--registry");
+}
+
+#[test]
+fn registry_without_index_is_refused() {
+    let output = run(&["--registry", "sample-registry.csv"]);
 
     assert_usage_error(&output, "--index");
 }

@@ -1596,6 +1596,30 @@ impl ExcelValidator {
         Ok(outcome)
     }
 
+    /// Give the rows their new Sample code, numbering their parent samples with `registry`; see
+    /// [`crate::sample_code::assign_sample_codes`]. What stops the run is reported once the rows
+    /// are validated.
+    pub fn assign_sample_codes(
+        &mut self,
+        matrix: &crate::master_index::MatrixNormalised,
+        stations: &crate::master_index::StationsAssigned,
+        sub_matrix_field: &str,
+        registry: &mut crate::sample_code::Registry,
+    ) -> std::result::Result<crate::sample_code::SampleCodes, String> {
+        let outcome = crate::sample_code::assign_sample_codes(
+            &self.headers,
+            &mut self.rows,
+            &matrix.matrix_codes,
+            &stations.stations,
+            sub_matrix_field,
+            registry,
+        )?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
+    }
+
     /// The CSV record of a parsed row: one value per header, in header order
     fn csv_record(&self, json_obj: &Map<String, Value>) -> Vec<String> {
         let mut csv_record: Vec<String> = Vec::new();

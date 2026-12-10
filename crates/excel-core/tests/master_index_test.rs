@@ -50,7 +50,7 @@ pub(crate) fn matrix_rows() -> Vec<Vec<Cell>> {
     ]
 }
 
-fn stations_rows() -> Vec<Vec<Cell>> {
+pub(crate) fn stations_rows() -> Vec<Vec<Cell>> {
     vec![
         stations_headers(),
         vec![
@@ -87,7 +87,7 @@ fn stations_rows() -> Vec<Vec<Cell>> {
     ]
 }
 
-fn mapping_rows() -> Vec<Vec<Cell>> {
+pub(crate) fn mapping_rows() -> Vec<Vec<Cell>> {
     vec![
         mapping_headers(),
         vec![
@@ -576,8 +576,14 @@ mod normalise_matrix {
                 1,
             ),
         ]);
+        let matrix_codes = BTreeMap::from([
+            (2, "SW".to_string()),
+            (3, "SED".to_string()),
+            (4, "SW".to_string()),
+        ]);
         let expected = MatrixNormalised {
             normalised,
+            matrix_codes,
             ..MatrixNormalised::default()
         };
         assert_eq!(outcome, expected);
@@ -830,6 +836,72 @@ mod assign_stations {
         assert_eq!(stations(&rows), expected);
         assert_eq!(outcome.by_row, 3);
         assert_eq!(outcome.by_label, 0);
+    }
+
+    /// For the new Sample code: the station of ESP25, not IBR26's ST01, whichever way it is found
+    #[test]
+    fn each_row_found_has_its_station_with_its_case_study_and_campaign() {
+        let mut rows = vec![
+            row(2, json!("OBM_ST01")),
+            row(3, Value::Null),
+            row(38, Value::Null),
+        ];
+
+        // IBR26's ST01 first, so that finding the station by its ID alone gets the wrong one
+        let mut stations = super::stations_rows();
+        stations.swap(1, 2);
+        let index =
+            MasterIndex::parse(&index(&matrix_rows(), &stations, &super::mapping_rows())).unwrap();
+
+        let outcome = assign(&index, SPANISH, &mut rows);
+
+        let found: Vec<(usize, &str, &str, Option<&str>)> = outcome
+            .stations
+            .iter()
+            .map(|(n, s)| {
+                (
+                    *n,
+                    s.id.as_str(),
+                    s.case_study.as_str(),
+                    s.campaign.as_deref(),
+                )
+            })
+            .collect();
+        let expected = vec![
+            (2, "ST01", "C01", Some("ESP25")),
+            (3, "ST01", "C01", Some("ESP25")),
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_mapped_station_the_stations_sheet_lacks_stops_the_run() {
+        let mut mapping = super::mapping_rows();
+        mapping.push(vec![
+            Text("Spanish.xlsx"),
+            Number(40.0),
+            Number(41.0),
+            Text("C01"),
+            Text("ESP25"),
+            Text("ST09"),
+        ]);
+        let index =
+            MasterIndex::parse(&index(&matrix_rows(), &super::stations_rows(), &mapping)).unwrap();
+        let mut rows = vec![
+            row(40, Value::Null),
+            row(41, json!("N/A")),
+            row(2, Value::Null),
+        ];
+
+        let outcome = assign(&index, SPANISH, &mut rows);
+
+        assert_eq!(
+            stations(&rows),
+            vec![(40, Value::Null), (41, Value::Null), (2, json!("ST01"))]
+        );
+        let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  The Station mapping sheet gives station \"ST09\" (ESP25), which the Stations sheet does not have: row(s) 40-41";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
     }
 
     /// Row 38 is mapped to no station; row 39 is not mapped

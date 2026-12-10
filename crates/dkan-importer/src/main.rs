@@ -7,7 +7,7 @@ use clap::Parser;
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Environment, Import, SheetNames, run},
+    import::{Environment, Import, IndexFiles, SheetNames, run},
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -231,9 +231,27 @@ struct Args {
         long,
         value_name = "PATH",
         conflicts_with = "unpivot",
+        requires = "registry",
         verbatim_doc_comment
     )]
     index: Option<String>,
+
+    /// The sample registry (CSV), which keeps the numbers of the parent samples in the new
+    /// Sample codes. Only with --index, which needs it.
+    ///
+    /// Each row's Sample Code becomes ONE-BLUE_<case study>_<campaign>_<station>_<matrix
+    /// code>_<number>. Rows with the same Sample Code are one parent sample, sharing the
+    /// number; so are rows with different Sample Codes but the same station, matrix,
+    /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
+    /// Sample Code is a parent of its own. A parent keeps the number the registry has for
+    /// any of its rows (by campaign, Sample Tag and the template's Sample Code); a new
+    /// parent gets the number after the largest. The registry is saved before the upload.
+    /// Start with a file holding only the header: campaign,sample_tag,sample_code,number
+    ///
+    /// Example:
+    ///   dkan-importer ... --index "Master data index.xlsx" --registry sample-registry.csv
+    #[arg(long, value_name = "PATH", requires = "index", verbatim_doc_comment)]
+    registry: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -270,7 +288,15 @@ fn main() -> ExitCode {
         csv_file_name: files.csv,
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
-        index_file: arguments.index,
+        index: match (arguments.index, arguments.registry) {
+            (Some(index), Some(registry)) => Some(IndexFiles { index, registry }),
+            (None, None) => None,
+            // clap makes each require the other
+            _ => {
+                eprintln!("❌ --index and --registry go together");
+                return ExitCode::FAILURE;
+            }
+        },
     };
     let mut environment = Terminal {
         password: arguments.password,
@@ -323,6 +349,13 @@ impl Environment for Terminal {
 
     fn save_csv(&mut self, file_name: &str, csv: &[u8]) -> io::Result<()> {
         std::fs::write(file_name, csv)
+    }
+
+    /// Written beside it first, then renamed over it, so that a failed write leaves it whole
+    fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()> {
+        let temporary = format!("{path}.new");
+        std::fs::write(&temporary, csv)?;
+        std::fs::rename(&temporary, path)
     }
 
     fn append_error_log(&mut self, title: &str, details: &str) -> io::Result<()> {

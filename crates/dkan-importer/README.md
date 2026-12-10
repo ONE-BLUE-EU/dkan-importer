@@ -59,7 +59,8 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
-- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. See [Master data index](#master-data-index)
+- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised. Needs `--registry`. See [Master data index](#master-data-index)
+- **`--registry PATH`** (with `--index`) - The sample registry (CSV), which keeps the numbers of the new Sample codes. See [The new Sample code](#the-new-sample-code)
 
 ### Unpivoting a wide sheet
 
@@ -202,7 +203,7 @@ ST01-b     | {"Remark 3":"Super dirty","Slice num":2}
 `--index` gives the Master data index workbook (`.xlsx`), whose sheets say how each Sample row is normalised: **Matrix mapping** (each Sample matrix written in a template, with the uniform matrix, its code and sub-matrix), **Stations** (each station of a campaign, with the labels templates use for it) and **Station mapping** (the station of rows of a template).
 
 ```bash
-dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
+dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx" --registry sample-registry.csv
 ```
 
 The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
@@ -216,7 +217,23 @@ What it changes in each row (not with `--unpivot`):
 - A blank matrix is left blank, for the data dictionary to accept or refuse.
 - **The station's ID** goes to the data dictionary field named `station_id`, which the dictionary must have. The template's campaigns are those of its rows in Station mapping, found by its file name (a file Station mapping does not name stops the run). A row with a Station Label gets the station of those campaigns with that label in the Stations sheet (`source_station_labels`, ignoring capitals and surrounding spaces); a row labelled `N/A` or blank gets the station Station mapping gives its row number. The Station Label is kept as written. A label no station has, a label of two stations, or a row with neither stops the run, listing the rows.
 
-The run log lists each value written, what it became, and in how many rows. The new Sample code is planned in [BACKLOG.md](../../BACKLOG.md).
+The run log lists each value written, what it became, and in how many rows.
+
+### The new Sample code
+
+With `--index`, each row's **Sample Code** becomes `ONE-BLUE_<case study>_<campaign>_<station>_<matrix code>_<number>`, such as `ONE-BLUE_C01_ESP25_ST01_SW_000001`: the station's case study and campaign come from the Stations sheet, the matrix code from Matrix mapping. The Sample Tag is kept as written.
+
+The number, six digits, belongs to a **parent sample**, and its sub-samples share it:
+
+1. Rows with the same Sample Code, as the template writes it, are one parent.
+2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth.
+3. A row without a Sample Code is a parent of its own.
+
+`--registry` gives the **sample registry**, a CSV file with the header `campaign,sample_tag,sample_code,number` and one line per row ever imported. A parent keeps the number the registry has for any of its rows (found by campaign, Sample Tag and the template's Sample Code), so importing a template again gives the same codes. A new parent gets the number after the largest in the registry, project-wide. Start with a file holding only the header. Keep it in one place for everyone who imports, as two copies would give the same numbers twice.
+
+The registry is read and checked with the index, before the password is asked for: a bad header, a number not from 1 to 999999, a line without campaign or Sample Tag and Code, or a line given two numbers stops the run. It is saved, replacing the file, after the CSV file and before the upload, so that every code uploaded is registered; a failed upload leaves numbers registered but unused, and importing the same rows again reuses them.
+
+These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; one parent that the registry has under two numbers; two parents the registry gives one number (for example after a template's depths were corrected); a row with neither Sample Tag nor Sample Code; a station without a campaign; no number left.
 
 ### Merging several sheets
 

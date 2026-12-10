@@ -9,6 +9,7 @@ pub use serde_json;
 
 mod excel_validator;
 pub mod master_index;
+pub mod sample_code;
 pub mod utils;
 pub mod writers;
 

@@ -507,10 +507,12 @@ pub struct MatrixNormalised {
     pub left_out: BTreeMap<String, Vec<usize>>,
     /// The rows whose value the index does not have, by value written: they stop the run
     pub unknown: BTreeMap<String, Vec<usize>>,
+    /// The matrix code of each row normalised, by row number, for the new Sample code
+    pub matrix_codes: BTreeMap<usize, String>,
 }
 
 /// Row numbers as runs, such as "64, 104-112"
-fn row_list(rows: &[usize]) -> String {
+pub(crate) fn row_list(rows: &[usize]) -> String {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for &row in rows {
         match runs.last_mut() {
@@ -623,6 +625,9 @@ impl MasterIndex {
                         .entry((written, matrix.name.clone(), matrix.submatrix.clone()))
                         .or_default();
                     *count = count.saturating_add(1);
+                    outcome
+                        .matrix_codes
+                        .insert(*row_number, matrix.code.clone());
                     true
                 }
                 Some(MatrixEntry::NotASample) => {
@@ -686,6 +691,11 @@ pub struct StationsAssigned {
     pub ambiguous: BTreeMap<String, Vec<usize>>,
     /// Rows without a label for which Station mapping gives no station
     pub no_station: Vec<usize>,
+    /// Stations Station mapping gives rows without a label that the Stations sheet lacks, as
+    /// "ID (campaign)", with their rows
+    pub not_in_stations: BTreeMap<String, Vec<usize>>,
+    /// The station of each row whose station was found, by row number, for the new Sample code
+    pub stations: BTreeMap<usize, Station>,
 }
 
 impl StationsAssigned {
@@ -723,6 +733,12 @@ impl StationsAssigned {
                 row_list(&self.no_station)
             ));
         }
+        lines.extend(self.not_in_stations.iter().map(|(station, rows)| {
+            format!(
+                "The {STATION_MAPPING_SHEET} sheet gives station {station}, which the {STATIONS_SHEET} sheet does not have: row(s) {}",
+                row_list(rows)
+            )
+        }));
         (!lines.is_empty()).then(|| {
             format!(
                 "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:\n  {}",
@@ -766,8 +782,8 @@ impl MasterIndex {
             mapping.iter().filter_map(|m| m.campaign.clone()).collect();
         campaigns.sort();
         campaigns.dedup();
-        // The stations of those campaigns by label; several IDs for an ambiguous label
-        let mut by_label: HashMap<String, Vec<&str>> = HashMap::new();
+        // The stations of those campaigns by label; several for an ambiguous label
+        let mut by_label: HashMap<String, Vec<&Station>> = HashMap::new();
         for station in &self.stations {
             if !station
                 .campaign
@@ -777,9 +793,9 @@ impl MasterIndex {
                 continue;
             }
             for label in &station.labels {
-                let ids = by_label.entry(label.trim().to_lowercase()).or_default();
-                if !ids.contains(&station.id.as_str()) {
-                    ids.push(&station.id);
+                let found = by_label.entry(label.trim().to_lowercase()).or_default();
+                if !found.iter().any(|s| s.id == station.id) {
+                    found.push(station);
                 }
             }
         }
@@ -794,9 +810,9 @@ impl MasterIndex {
         for (row_number, row) in rows.iter_mut() {
             let station = match label_key(row.get(&label_field)) {
                 Some(label) => match by_label.get(&label).map(Vec::as_slice) {
-                    Some([id]) => {
+                    Some([station]) => {
                         outcome.by_label = outcome.by_label.saturating_add(1);
-                        Some((*id).to_string())
+                        Some(*station)
                     }
                     Some([_, _, ..]) => {
                         outcome
@@ -816,16 +832,34 @@ impl MasterIndex {
                     }
                 },
                 None => {
-                    let mapped = u32::try_from(*row_number).ok().and_then(|n| {
-                        mapping
-                            .iter()
-                            .find(|m| m.rows.contains(&n))
-                            .and_then(|m| m.station.clone())
-                    });
+                    let mapped = u32::try_from(*row_number)
+                        .ok()
+                        .and_then(|n| mapping.iter().find(|m| m.rows.contains(&n)))
+                        .and_then(|m| m.station.as_ref().map(|id| (id, m.campaign.as_ref())));
                     match mapped {
-                        Some(id) => {
-                            outcome.by_row = outcome.by_row.saturating_add(1);
-                            Some(id)
+                        Some((id, campaign)) => {
+                            let station = self
+                                .stations
+                                .iter()
+                                .find(|s| &s.id == id && s.campaign.as_ref() == campaign);
+                            match station {
+                                Some(station) => {
+                                    outcome.by_row = outcome.by_row.saturating_add(1);
+                                    Some(station)
+                                }
+                                None => {
+                                    let name = format!(
+                                        "\"{id}\" ({})",
+                                        campaign.map_or("no campaign", String::as_str)
+                                    );
+                                    outcome
+                                        .not_in_stations
+                                        .entry(name)
+                                        .or_default()
+                                        .push(*row_number);
+                                    None
+                                }
+                            }
                         }
                         None => {
                             outcome.no_station.push(*row_number);
@@ -836,8 +870,11 @@ impl MasterIndex {
             };
             row.insert(
                 station_field.to_string(),
-                station.map_or(Value::Null, Value::String),
+                station.map_or(Value::Null, |s| Value::String(s.id.clone())),
             );
+            if let Some(station) = station {
+                outcome.stations.insert(*row_number, station.clone());
+            }
         }
         Ok(outcome)
     }

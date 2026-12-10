@@ -69,11 +69,14 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
   Stations sheet's coordinates don't block the import. They should still be fixed: ST01 of ESP25
   (Stations row 67) has longitude 8.99455 and extent 1,122 km, an average that includes the
   `15.727E` typo; it should be 2.2621. 29 stations are flagged `coordinate_extent_over_5_km_review`.
-- **The sample number registry is a CSV committed to this repository** (e.g.
-  `data/sample-registry.csv`). It records "parent sample X of campaign Y = 000123", is read at
-  every import, extended for new parent samples, and saved only after a successful upload. Numbers
-  are never reused. Scope of the counter (one for the whole project or one per campaign) is still
-  open; one for the project is proposed.
+- **The sample number registry is a CSV file given with `--registry`** (2026-12-10, replacing
+  "committed to this repository": `data/` is not in git, and the importer should not decide where
+  it lives). One line per row imported, `campaign,sample_tag,sample_code,number`, so that a parent
+  keeps its number when a template is imported again. **One counter for the whole project.** It is
+  saved **before** the upload, not after: a code uploaded but not registered could be given again,
+  while a number registered but unused after a failed upload is only a gap, reused when the same
+  rows are imported again. **Open:** where the one shared copy lives, so two people importing don't
+  give the same numbers.
 - **The sub-matrix goes into a new `sub_matrix` field** in the DKAN data dictionary, so the front
   end can filter on it. Taken from the `submatrix` column of Matrix mapping. The same dictionary
   change updates the allowed Matrix values to the new ones (Seawater, Sediment, Sea ice, Biota, Snow).
@@ -185,6 +188,22 @@ the same numbering. **Answered 2026-12-10**; each answer is under its question.
     "similar Codes" part is needed, e.g. the code with its bottle suffix removed (`ST01-S`, `ST01-B`).
   - **Irish Sea and Arctic do group** under his rule: Irish Sea 152 rows → 10 groups (e.g. `Dublin 1`,
     2024-06-10: `IR01C01`, `IR01F01`, `IR01M01`, `IR01S01`, … 17 rows); Arctic 452 → 103.
+
+  **Rule implemented (2026-12-10)**, in `excel-core/src/sample_code.rs`:
+  1. rows with the same Sample Code are one parent, whatever their depth (keeps the 80 Spanish
+     Coast shared codes whole);
+  2. rows with different Sample Codes are one parent when station, matrix code, sub-matrix, Date
+     of sampling start, Latitude, Longitude and **Depth (m)** match: one cast at one depth. Depth
+     replaces the "similar codes" idea, which no single rule fits across the code styles, and
+     splits surface from bottom (`ST01-S…` at 5 m, `ST01-bottom…` at 135 m);
+  3. a row without a Sample Code is a parent of its own (PO, question 5).
+
+  Parents per template under this rule (modelled in Python on the local templates, before the
+  importer's own run): Ionian 16, Mid-Adriatic 15, North Adriatic 23, Tyrrhenian 44 (= their codes);
+  Aegean 124 (168 codes); Iberian Peninsula 380 (1,165 codes); Spanish Coast 224 (1,178 codes);
+  Irish Sea 10 (152); Arctic 111 (452); Catalan Coast 24 (no codes). Each sediment core slice
+  (`…ST01-Top1` … `Top14`, one depth each) is its own parent; lab blanks without depth group by
+  station and date.
 
 - [x] **3. Station mapping no longer fits the Spanish Coast template from row 1152.**
   Station mapping finds each sample's station by file name and row numbers ("rows 1152–1153 of

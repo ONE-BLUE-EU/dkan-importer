@@ -7,6 +7,7 @@ use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
 use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
+use excel_core::sample_code::Registry;
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -71,15 +72,25 @@ pub struct Import {
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
-    /// The path of the Master data index, as given; see [`MasterIndex`]
-    pub index_file: Option<String>,
+    /// The files to normalise the Sample rows with, when given
+    pub index: Option<IndexFiles>,
+}
+
+/// The files the Sample rows are normalised with, each path as given: never one without the other
+#[derive(Debug, Clone)]
+pub struct IndexFiles {
+    /// The Master data index; see [`MasterIndex`]
+    pub index: String,
+    /// The numbers of the parent samples; see [`Registry`]
+    pub registry: String,
 }
 
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
     type Dkan: Dkan;
 
-    /// The bytes of the Excel file at `path`: the file imported, or the Master data index
+    /// The bytes of the file at `path`: the Excel file imported, the Master data index, or the
+    /// sample registry
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>>;
 
     /// DKAN at `base_url`, logged in as `username`: asking for the password, unless it was given
@@ -87,6 +98,9 @@ pub trait Environment {
 
     /// Save `csv`, the CSV file uploaded, as `file_name`, beside the run log
     fn save_csv(&mut self, file_name: &str, csv: &[u8]) -> io::Result<()>;
+
+    /// Replace the sample registry at `path` with `csv`
+    fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()>;
 
     /// Append `details` to the error log under `title`
     fn append_error_log(&mut self, title: &str, details: &str) -> io::Result<()>;
@@ -133,8 +147,9 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
             .iter()
             .map(|sheet| format!("Excel sheet: {sheet}")),
     );
-    if let Some(index_file) = &import.index_file {
-        lines.push(format!("Master data index: {}", file_name(index_file)));
+    if let Some(files) = &import.index {
+        lines.push(format!("Master data index: {}", file_name(&files.index)));
+        lines.push(format!("Sample registry: {}", file_name(&files.registry)));
     }
     lines.extend([
         format!("Dataset Name: {dataset_name}"),
@@ -152,8 +167,8 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
 struct Reached<D> {
     dkan: D,
     workbook: Vec<u8>,
-    /// When one is given
-    index: Option<MasterIndex>,
+    /// When given
+    index: Option<(MasterIndex, Registry)>,
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
     data_dictionary: Result<DataDictionary>,
@@ -169,14 +184,20 @@ fn reach_dkan<E: Environment>(
     let workbook = environment
         .read_excel(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
-    // Also before asking for the password: a wrong index stops the run
-    let index = match &import.index_file {
+    // Also before asking for the password: a wrong index or registry stops the run
+    let index = match &import.index {
         None => None,
-        Some(path) => {
+        Some(files) => {
+            let path = &files.index;
             let bytes = environment
                 .read_excel(path)
                 .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
-            Some(MasterIndex::parse(&bytes)?)
+            let index = MasterIndex::parse(&bytes)?;
+            let path = &files.registry;
+            let bytes = environment
+                .read_excel(path)
+                .map_err(|e| format!("Cannot read the sample registry \"{path}\": {e}"))?;
+            Some((index, Registry::parse(&bytes)?))
         }
     };
 
@@ -324,18 +345,23 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         data_dictionary,
         ..
     } = reached?;
-    if let Some(index) = &index {
+    if let Some((index, registry)) = &index {
         log.info(&format!("✅ {}", index.summary()))?;
+        log.info(&format!(
+            "✅ Sample registry: {} parent sample(s)",
+            registry.parents()
+        ))?;
     }
     let data_dictionary = data_dictionary?;
     let json_schema = data_dictionary.to_json_schema()?;
     let title_to_name_mapping =
         DataDictionary::create_title_to_name_mapping(&data_dictionary.fields)?;
     // Before reading the sheets: without these fields, normalised rows cannot be uploaded
-    let normalise = match &index {
+    let mut normalise = match index {
         None => None,
-        Some(index) => Some(Normalise {
+        Some((index, registry)) => Some(Normalise {
             index,
+            registry,
             sub_matrix: field_title(&title_to_name_mapping, SUB_MATRIX_FIELD_NAME)?,
             station: field_title(&title_to_name_mapping, STATION_ID_FIELD_NAME)?,
         }),
@@ -357,19 +383,26 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
         let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
-        if let Some(normalise) = &normalise {
-            let matrix = validator.normalise_matrix(normalise.index, &normalise.sub_matrix)?;
+        if let Some(normalise) = &mut normalise {
+            let matrix = validator.normalise_matrix(&normalise.index, &normalise.sub_matrix)?;
             log.info(&format!(
                 "✅ Sample matrix normalised with the Master data index in {} row(s)",
                 matrix.count()
             ))?;
             log.notes(&matrix.lines())?;
             let stations = validator.assign_stations(
-                normalise.index,
+                &normalise.index,
                 file_name(&import.excel_file),
                 &normalise.station,
             )?;
             log.info(&stations.line())?;
+            let codes = validator.assign_sample_codes(
+                &matrix,
+                &stations,
+                &normalise.sub_matrix,
+                &mut normalise.registry,
+            )?;
+            log.info(&codes.line())?;
         }
         sheets.push(validator);
     }
@@ -416,6 +449,25 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         .save_csv(&import.csv_file_name, &csv)
         .map_err(|e| format!("Cannot save the CSV file \"{}\": {e}", import.csv_file_name))?;
     *progress = Progress::CsvGenerated { rows };
+    // Also before the upload: the codes uploaded must be in the registry, or a later import could
+    // give their numbers again. A failed upload leaves numbers registered but unused, and the
+    // next import of the same rows gets the same numbers.
+    if let (Some(files), Some(normalise)) = (&import.index, &normalise) {
+        let registry = normalise.registry.to_csv()?;
+        environment
+            .save_registry(&files.registry, &registry)
+            .map_err(|e| {
+                format!(
+                    "Cannot save the sample registry \"{}\": {e}",
+                    files.registry
+                )
+            })?;
+        log.info(&format!(
+            "✅ Sample registry saved: {} ({} parent sample(s))",
+            file_name(&files.registry),
+            normalise.registry.parents()
+        ))?;
+    }
 
     let file_url = dkan.upload_csv(&import.csv_file_name, csv)?;
     *progress = Progress::Uploaded {
@@ -449,10 +501,12 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     Ok(())
 }
 
-/// What normalising the rows with the Master data index needs: the index, and the titles of the
-/// data dictionary fields receiving the sub-matrix and the station
-struct Normalise<'a> {
-    index: &'a MasterIndex,
+/// What normalising the rows with the Master data index needs: the index, the registry the
+/// Sample codes are numbered with, and the titles of the data dictionary fields receiving the
+/// sub-matrix and the station
+struct Normalise {
+    index: MasterIndex,
+    registry: Registry,
     sub_matrix: String,
     station: String,
 }

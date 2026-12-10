@@ -1,7 +1,9 @@
 //! Whole imports against a fake DKAN and a fake environment: no network, no files, no terminal.
 
 use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
-use dkan_importer::import::{Environment, Import, SheetNames, VALIDATION_REPORT_TITLE, run};
+use dkan_importer::import::{
+    Environment, Import, IndexFiles, SheetNames, VALIDATION_REPORT_TITLE, run,
+};
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
 use excel_core::anyhow::{self, Result};
@@ -127,6 +129,11 @@ struct FakeEnvironment {
     excel: Option<Vec<u8>>,
     /// The bytes of the Master data index at [`INDEX_PATH`]; `None` when it cannot be read
     index: Option<Vec<u8>>,
+    /// The bytes of the sample registry at [`REGISTRY_PATH`]; `None` when it cannot be read
+    registry: Option<Vec<u8>>,
+    /// Each sample registry saved: its path and contents
+    saved_registry: Vec<(String, String)>,
+    saving_registry_fails: bool,
     /// Handed over once, on connecting
     dkan: Option<FakeDkan>,
     /// The base URL and user of each connection
@@ -143,10 +150,10 @@ impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        let file = if path == INDEX_PATH {
-            &self.index
-        } else {
-            &self.excel
+        let file = match path {
+            INDEX_PATH => &self.index,
+            REGISTRY_PATH => &self.registry,
+            _ => &self.excel,
         };
         file.clone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no file {path}")))
@@ -171,6 +178,15 @@ impl Environment for FakeEnvironment {
         Ok(())
     }
 
+    fn save_registry(&mut self, path: &str, csv: &[u8]) -> io::Result<()> {
+        if self.saving_registry_fails {
+            return Err(io::Error::other("disk full"));
+        }
+        self.saved_registry
+            .push((path.to_string(), String::from_utf8_lossy(csv).to_string()));
+        Ok(())
+    }
+
     fn append_error_log(&mut self, title: &str, details: &str) -> io::Result<()> {
         if self.error_log_fails {
             return Err(io::Error::other("disk full"));
@@ -192,6 +208,7 @@ struct Outcome {
     connections: Vec<(String, String)>,
     error_log: Vec<(String, String)>,
     saved_csv: Vec<(String, String)>,
+    saved_registry: Vec<(String, String)>,
 }
 
 /// A sample sheet's data dictionary: Sample ID (required) and Depth
@@ -230,7 +247,7 @@ fn import() -> Import {
         csv_file_name: CSV_FILE_NAME.to_string(),
         unpivot: None,
         extra_columns_to: None,
-        index_file: None,
+        index: None,
     }
 }
 
@@ -242,6 +259,9 @@ fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
     FakeEnvironment {
         excel: Some(excel),
         index: None,
+        registry: None,
+        saved_registry: Vec::new(),
+        saving_registry_fails: false,
         dkan: Some(dkan),
         connections: Vec::new(),
         error_log: Vec::new(),
@@ -286,6 +306,7 @@ fn run_import(import: &Import, mut environment: FakeEnvironment) -> Outcome {
         connections: environment.connections,
         error_log: environment.error_log,
         saved_csv: environment.saved_csv,
+        saved_registry: environment.saved_registry,
     }
 }
 
@@ -1001,6 +1022,9 @@ fn a_missing_sheet_among_those_given_stops_the_run_before_the_upload() {
 
 /// The path given with --index in these tests; the fake environment serves the index at it
 const INDEX_PATH: &str = "data/Master data index.xlsx";
+/// The path given with --registry in these tests; the fake environment serves the registry at it
+const REGISTRY_PATH: &str = "data/sample-registry.csv";
+const REGISTRY_HEADER: &str = "campaign,sample_tag,sample_code,number\n";
 
 /// A Master data index with one matrix, one station and one Station mapping row
 fn index_workbook() -> Vec<u8> {
@@ -1060,7 +1084,10 @@ fn index_workbook() -> Vec<u8> {
 
 fn import_with_index() -> Import {
     Import {
-        index_file: Some(INDEX_PATH.to_string()),
+        index: Some(IndexFiles {
+            index: INDEX_PATH.to_string(),
+            registry: REGISTRY_PATH.to_string(),
+        }),
         ..import()
     }
 }
@@ -1069,7 +1096,7 @@ fn import_with_index() -> Import {
 fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
     header(dataset_name, dictionary_name).replacen(
         "Excel sheet: Sheet1\n",
-        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\n",
+        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\nSample registry: sample-registry.csv\n",
         1,
     )
 }
@@ -1077,8 +1104,9 @@ fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
 /// A Sample sheet's data dictionary with the fields the index fills in, but `without`
 fn index_dictionary(without: Option<&str>) -> Value {
     let fields: Vec<Value> = [
-        json!({"name": "sample_id", "title": "Sample ID", "type": "string",
+        json!({"name": "sample_tag", "title": "Sample Tag", "type": "string",
                "constraints": {"required": true}}),
+        json!({"name": "sample_code", "title": "Sample Code", "type": "string"}),
         // As in the Samples dictionary: the asterisk marks it required
         json!({"name": "station_label", "title": "Station Label*", "type": "string"}),
         json!({"name": "station_id", "title": "Station ID", "type": "string"}),
@@ -1094,7 +1122,8 @@ fn index_dictionary(without: Option<&str>) -> Value {
 fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
     // As in the templates
     let mut sheet = vec![vec![
-        Text("Sample ID"),
+        Text("Sample Tag"),
+        Text("Sample Code"),
         Text("Station Label *"),
         Text("Sample matrix *"),
     ]];
@@ -1107,43 +1136,69 @@ fn index_environment(sheet: Vec<u8>, without: Option<&str>) -> FakeEnvironment {
     dkan.dictionary = index_dictionary(without);
     let mut environment = environment(sheet, dkan);
     environment.index = Some(index_workbook());
+    environment.registry = Some(REGISTRY_HEADER.as_bytes().to_vec());
     environment
 }
 
 #[test]
 fn an_index_normalises_the_matrix_finds_the_stations_and_leaves_out_what_is_not_a_sample() {
     let sheet = matrix_sheet(vec![
-        vec![Text("S1"), Text("OBM_ST01"), Text("Bottom Seawater")],
-        vec![Text("S2"), Text("OBM_ST01"), Text("field data")],
-        vec![Text("S3"), Text("N/A"), Text("seawater")],
+        vec![
+            Text("S1"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
+        vec![
+            Text("S2"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("field data"),
+        ],
+        vec![Text("S3"), Empty, Text("N/A"), Text("seawater")],
+        vec![
+            Text("S4"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
     ]);
 
     let outcome = run_import(&import_with_index(), index_environment(sheet, None));
 
     assert_eq!(outcome.error, None);
-    let csv = "sample_id,station_label,station_id,sample_matrix,sub_matrix
-S1,OBM_ST01,ST01,Seawater,bottom
-S3,N/A,ST01,Seawater,
+    // S1 and S4 share a Sample Code: one parent sample
+    let csv = "sample_tag,sample_code,station_label,station_id,sample_matrix,sub_matrix
+S1,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01,ST01,Seawater,bottom
+S3,ONE-BLUE_C01_ESP25_ST01_SW_000002,N/A,ST01,Seawater,
+S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01,ST01,Seawater,bottom
 ";
     let expected = vec![(CSV_FILE_NAME.to_string(), csv.to_string())];
     assert_eq!(outcome.saved_csv, expected);
+    let registry =
+        format!("{REGISTRY_HEADER}ESP25,S1,OBM_ST01_1,1\nESP25,S4,OBM_ST01_1,1\nESP25,S3,,2\n");
+    let expected = vec![(REGISTRY_PATH.to_string(), registry)];
+    assert_eq!(outcome.saved_registry, expected);
     let summary =
-        "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)\n";
+        "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)
+✅ Sample registry: 0 parent sample(s)
+";
     let top = header_with_index(DATASET_TITLE, "Samples");
     assert!(
         outcome.log.starts_with(&format!("{top}{summary}")),
         "{}",
         outcome.log
     );
-    let normalised = "✅ Sample matrix normalised with the Master data index in 2 row(s)
-  \"Bottom Seawater\" → Seawater, sub-matrix \"bottom\": 1 row(s)
+    let normalised = "✅ Sample matrix normalised with the Master data index in 3 row(s)
+  \"Bottom Seawater\" → Seawater, sub-matrix \"bottom\": 2 row(s)
   \"seawater\" → Seawater, no sub-matrix: 1 row(s)
   \"field data\" is not a sample in the Master data index: row(s) 3 left out
-✅ Station found for 2 row(s) (campaign(s) ESP25): 1 by Station Label, 1 by Station mapping row
+✅ Station found for 3 row(s) (campaign(s) ESP25): 2 by Station Label, 1 by Station mapping row
+✅ Sample code given to 3 row(s), in 2 parent sample(s), 2 of them new in the registry
 ";
     assert!(outcome.log.contains(normalised), "{}", outcome.log);
     assert!(
-        outcome.stdout.contains("✅ Station found for 2 row(s)"),
+        outcome.stdout.contains("✅ Station found for 3 row(s)"),
         "{}",
         outcome.stdout
     );
@@ -1152,7 +1207,12 @@ S3,N/A,ST01,Seawater,
 #[test]
 fn a_dictionary_without_a_field_the_index_fills_in_stops_the_run_before_the_upload() {
     for field in ["sub_matrix", "station_id"] {
-        let sheet = matrix_sheet(vec![vec![Text("S1"), Text("OBM_ST01"), Text("seawater")]]);
+        let sheet = matrix_sheet(vec![vec![
+            Text("S1"),
+            Empty,
+            Text("OBM_ST01"),
+            Text("seawater"),
+        ]]);
 
         let outcome = run_import(&import_with_index(), index_environment(sheet, Some(field)));
 
@@ -1168,8 +1228,8 @@ fn a_dictionary_without_a_field_the_index_fills_in_stops_the_run_before_the_uplo
 #[test]
 fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
     let sheet = matrix_sheet(vec![
-        vec![Text("S1"), Text("OBM_ST01"), Text("seawater")],
-        vec![Text("S2"), Text("OBM_ST01"), Text("Snow")],
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST01"), Text("Snow")],
     ]);
 
     let outcome = run_import(&import_with_index(), index_environment(sheet, None));
@@ -1187,8 +1247,8 @@ fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
 #[test]
 fn a_station_not_found_stops_the_run_listing_its_rows() {
     let sheet = matrix_sheet(vec![
-        vec![Text("S1"), Text("OBM_ST01"), Text("seawater")],
-        vec![Text("S2"), Text("OBM_ST99"), Text("seawater")],
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST99"), Text("seawater")],
     ]);
 
     let outcome = run_import(&import_with_index(), index_environment(sheet, None));
@@ -1202,7 +1262,12 @@ fn a_station_not_found_stops_the_run_listing_its_rows() {
 /// Its campaign, and so its stations, come from its Station mapping rows
 #[test]
 fn a_file_the_index_does_not_map_stops_the_run() {
-    let sheet = matrix_sheet(vec![vec![Text("S1"), Text("OBM_ST01"), Text("seawater")]]);
+    let sheet = matrix_sheet(vec![vec![
+        Text("S1"),
+        Empty,
+        Text("OBM_ST01"),
+        Text("seawater"),
+    ]]);
     let import = Import {
         excel_file: "data/other.xlsx".to_string(),
         ..import_with_index()
@@ -1289,4 +1354,158 @@ fn an_index_with_problems_stops_the_run_before_asking_for_the_password_listing_t
     assert!(outcome.connections.is_empty());
     assert!(outcome.calls.is_empty());
     assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn an_unreadable_registry_stops_the_run_before_asking_for_the_password() {
+    let mut environment = index_environment(valid_sheet(), None);
+    environment.registry = None;
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "Cannot read the sample registry \"data/sample-registry.csv\": no file data/sample-registry.csv";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.saved_registry.is_empty());
+}
+
+#[test]
+fn a_registry_with_problems_stops_the_run_before_asking_for_the_password() {
+    let mut environment = index_environment(valid_sheet(), None);
+    environment.registry = Some(format!("{REGISTRY_HEADER}ESP25,S1,,0\n").into_bytes());
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "The sample registry cannot be used:
+  line 2: the number \"0\" is not one from 1 to 999999";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.saved_registry.is_empty());
+}
+
+/// Numbers given in an earlier import are kept; new parents follow the largest
+#[test]
+fn a_registered_parent_keeps_its_number() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
+        vec![
+            Text("S2"),
+            Text("C2"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
+    ]);
+    let mut environment = index_environment(sheet, None);
+    let registry = format!("{REGISTRY_HEADER}ESP25,S2,C2,7\n");
+    environment.registry = Some(registry.into_bytes());
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    assert_eq!(outcome.error, None);
+    let csv = "sample_tag,sample_code,station_label,station_id,sample_matrix,sub_matrix
+S1,ONE-BLUE_C01_ESP25_ST01_SW_000008,OBM_ST01,ST01,Seawater,
+S2,ONE-BLUE_C01_ESP25_ST01_SW_000007,OBM_ST01,ST01,Seawater,bottom
+";
+    assert_eq!(
+        outcome.saved_csv,
+        vec![(CSV_FILE_NAME.to_string(), csv.to_string())]
+    );
+    let registry = format!("{REGISTRY_HEADER}ESP25,S2,C2,7\nESP25,S1,C1,8\n");
+    assert_eq!(
+        outcome.saved_registry,
+        vec![(REGISTRY_PATH.to_string(), registry)]
+    );
+    assert!(
+        outcome
+            .log
+            .contains("✅ Sample registry: 1 parent sample(s)\n"),
+        "{}",
+        outcome.log
+    );
+}
+
+#[test]
+fn rows_that_cannot_be_given_a_sample_code_stop_the_run_before_the_upload() {
+    // One parent sample, but registered under two numbers
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
+    ]);
+    let mut environment = index_environment(sheet, None);
+    let registry = format!("{REGISTRY_HEADER}ESP25,S1,C1,1\nESP25,S2,C1,2\n");
+    environment.registry = Some(registry.into_bytes());
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "Some rows cannot be given a Sample code. Correct the rows, the Master data index or the sample registry and try again:
+  These rows are one parent sample, but the registry has them under the numbers 1, 2: row(s) 2-3";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+    assert!(outcome.saved_registry.is_empty());
+    assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+}
+
+/// The codes uploaded must be in the registry, or a later import could give their numbers again
+#[test]
+fn a_registry_that_cannot_be_saved_stops_the_run_before_the_upload() {
+    let sheet = matrix_sheet(vec![vec![
+        Text("S1"),
+        Empty,
+        Text("OBM_ST01"),
+        Text("seawater"),
+    ]]);
+    let mut environment = index_environment(sheet, None);
+    environment.saving_registry_fails = true;
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "Cannot save the sample registry \"data/sample-registry.csv\": disk full";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert_eq!(outcome.saved_csv.len(), 1);
+    assert!(
+        !outcome
+            .calls
+            .iter()
+            .any(|call| matches!(call, Call::Upload { .. })),
+        "{:?}",
+        outcome.calls
+    );
+}
+
+#[test]
+fn the_registry_is_saved_even_when_the_upload_fails() {
+    let sheet = matrix_sheet(vec![vec![
+        Text("S1"),
+        Empty,
+        Text("OBM_ST01"),
+        Text("seawater"),
+    ]]);
+    let mut environment = index_environment(sheet, None);
+    let mut dkan = dkan(None, Some(Step::Upload));
+    dkan.dictionary = index_dictionary(None);
+    environment.dkan = Some(dkan);
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    assert!(outcome.error.is_some());
+    assert!(
+        outcome
+            .calls
+            .iter()
+            .any(|call| matches!(call, Call::Upload { .. })),
+        "{:?}",
+        outcome.calls
+    );
+    let registry = format!("{REGISTRY_HEADER}ESP25,S1,,1\n");
+    assert_eq!(
+        outcome.saved_registry,
+        vec![(REGISTRY_PATH.to_string(), registry)]
+    );
+    assert!(
+        outcome
+            .log
+            .contains("✅ Sample registry saved: sample-registry.csv (1 parent sample(s))\n"),
+        "{}",
+        outcome.log
+    );
 }
