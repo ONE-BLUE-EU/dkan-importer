@@ -426,3 +426,25 @@ fn the_run_log_in(dir: &Path) -> PathBuf {
         _ => panic!("expected one run log in {}: {logs:?}", dir.display()),
     }
 }
+
+/// The campaign is that of the index's Station mapping rows
+#[test]
+fn campaign_without_index_is_refused() {
+    let output = run(&["--campaign", "ARC23"]);
+
+    assert_usage_error(&output, "--index");
+}
+
+/// The index normalises Sample sheets; an unpivoted sheet holds analytical results
+#[test]
+fn index_with_unpivot_is_refused() {
+    let output = run(&[
+        "--index",
+        "Master data index.xlsx",
+        "--unpivot",
+        "--headers-column",
+        "Sample Tag",
+    ]);
+
+    assert_usage_error(&output, "--index");
+}

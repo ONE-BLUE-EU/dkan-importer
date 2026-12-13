@@ -132,6 +132,22 @@ pub struct HttpDkan {
     client: Client,
 }
 
+/// `error` and each error that caused it, such as "error sending request: client error
+/// (Connect): invalid peer certificate: UnknownIssuer"
+fn causes(error: &dyn std::error::Error) -> String {
+    let mut causes = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        // reqwest repeats a cause's message in its own
+        if !causes.last().is_some_and(|last| last.contains(&text)) {
+            causes.push(text);
+        }
+        source = cause.source();
+    }
+    causes.join(": ")
+}
+
 impl HttpDkan {
     pub fn new(base_url: HttpsUrl, username: &str, password: String, client: Client) -> Self {
         HttpDkan {
@@ -145,10 +161,11 @@ impl HttpDkan {
     /// Send `request`: the only I/O of the DKAN calls
     fn send(&self, request: Request) -> Result<Response> {
         let url = request.url().to_string();
+        // With every cause: the run prints the message alone, and "failed" is not a reason
         let response = self
             .client
             .execute(request)
-            .with_context(|| format!("The request to {url} failed"))?;
+            .map_err(|e| anyhow::anyhow!("The request to {url} failed: {}", causes(&e)))?;
         let status = response.status();
         let body = response
             .text()
@@ -403,18 +420,7 @@ fn dataset_with_distribution(
             distributions.push(distribution);
             continue;
         }
-        // Named by its title, or else by the last segment of its download URL
-        previous_csv_filename = distribution
-            .get("title")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                distribution
-                    .get("downloadURL")
-                    .and_then(Value::as_str)
-                    .and_then(|url| url.split('/').next_back())
-            })
-            .map(String::from)
-            .or(previous_csv_filename);
+        previous_csv_filename = distribution_name(&distribution).or(previous_csv_filename);
     }
     distributions.push(json!({
         "title": new.file_name,
@@ -435,6 +441,20 @@ fn dataset_with_distribution(
             previous_csv_filename,
         },
     ))
+}
+
+/// The name of `distribution`: its title, or else the last segment of its download URL
+fn distribution_name(distribution: &Value) -> Option<String> {
+    distribution
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            distribution
+                .get("downloadURL")
+                .and_then(Value::as_str)
+                .and_then(|url| url.split('/').next_back())
+        })
+        .map(String::from)
 }
 
 /// Whether DKAN saved the dataset `dataset_id` with its new distribution

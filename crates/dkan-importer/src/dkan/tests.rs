@@ -166,13 +166,19 @@ fn an_unreachable_dkan_is_an_error_naming_the_url() {
     let base_url: HttpsUrl = format!("https://127.0.0.1:{port}").parse().unwrap();
     let dkan = HttpDkan::new(base_url, "user", "password".to_string(), Client::new());
 
-    let message = format!(
-        "{:#}",
-        dkan.check_login().expect_err("nothing listens on the port")
-    );
+    // As the run prints it: the message alone, without the chain of causes
+    let message = dkan
+        .check_login()
+        .expect_err("nothing listens on the port")
+        .to_string();
 
-    let expected = format!("The request to https://127.0.0.1:{port}/api/importer/upload failed");
+    let expected = format!("The request to https://127.0.0.1:{port}/api/importer/upload failed: ");
     assert!(message.starts_with(&expected), "{message}");
+    // Why, such as a refused connection or a certificate not trusted
+    assert!(
+        message.to_lowercase().contains("connection refused"),
+        "{message}"
+    );
     assert!(!message.contains("password"), "{message}");
 }
 

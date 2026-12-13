@@ -228,3 +228,26 @@ fn without_the_option_extra_columns_are_still_refused() {
     let expected = "extra columns not found in the provided JSON Schema";
     assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
 }
+
+/// DKAN's datastore reads the CSV with `\` as an escape character: it drops each `\` and keeps the
+/// character after it. A backslash is therefore written doubled, so that DKAN stores it once. The
+/// JSON of moved columns has one wherever the text has a quote (the Iberian Peninsula's
+/// `arenoso con guijarros y "petxines"`), which, written single, stopped DKAN's import of the file
+/// at that row.
+#[test]
+fn backslashes_are_written_doubled_for_dkans_csv_parser() {
+    let rows = vec![
+        vec![Text("Sample Tag"), Text("Remark 1"), Text("Slice num")],
+        vec![Text("ST01-a"), Text(r#"y "petxines""#), Number(1.0)],
+        vec![Text(r"ST01-b\c"), Text(r"C:\data"), Empty],
+    ];
+
+    let moved = run(&rows, "Remark 1").unwrap();
+
+    let expected = vec![
+        "Sample Tag,Remark 1",
+        r#"ST01-a,"{""Remark 1"":""y \\""petxines\\"""",""Slice num"":1}""#,
+        r"ST01-b\\c,C:\\data",
+    ];
+    assert_eq!(moved.csv_lines, expected);
+}

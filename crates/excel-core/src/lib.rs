@@ -8,6 +8,8 @@ pub use serde;
 pub use serde_json;
 
 mod excel_validator;
+pub mod master_index;
+pub mod sample_code;
 pub mod utils;
 pub mod writers;
 
@@ -19,8 +21,8 @@ pub mod test_utils;
 
 pub use excel_validator::{
     CellValue, Change, ChangeKind, Closest, Concentration, ConvertedRow, Counterpart,
-    DEFAULT_MARKER_LIMITS, DEFAULT_VALUES_MARKERS, DETECTION_FIELD, Difference, ExcelValidator,
-    ExcelValidatorBuilder, FieldSchema, IDENTIFICATION_LEVEL, IDENTIFICATION_LEVEL_FIELD,
-    InvalidRows, LOD_FIELD, LOQ_FIELD, MarkerLimit, Question, RowsRefused, SchemaType, SheetCell,
-    SkipReason, UNITS_FIELD, Unpivot, parse_values_marker,
+    DEFAULT_MARKER_LIMITS, DEFAULT_VALUES_MARKERS, DETECTION_FIELD, DKAN_IMPORT_BLOCK_BYTES,
+    Difference, ExcelValidator, ExcelValidatorBuilder, FieldSchema, IDENTIFICATION_LEVEL,
+    IDENTIFICATION_LEVEL_FIELD, InvalidRows, LOD_FIELD, LOQ_FIELD, MarkerLimit, Question,
+    RowsRefused, SchemaType, SheetCell, SkipReason, UNITS_FIELD, Unpivot, parse_values_marker,
 };

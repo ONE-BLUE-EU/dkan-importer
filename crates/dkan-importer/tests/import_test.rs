@@ -125,6 +125,8 @@ impl Dkan for FakeDkan {
 struct FakeEnvironment {
     /// The Excel file's bytes; `None` when it cannot be read
     excel: Option<Vec<u8>>,
+    /// The bytes of the Master data index at [`INDEX_PATH`]; `None` when it cannot be read
+    index: Option<Vec<u8>>,
     /// Handed over once, on connecting
     dkan: Option<FakeDkan>,
     /// The base URL and user of each connection
@@ -141,8 +143,11 @@ impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
-        self.excel
-            .clone()
+        let file = match path {
+            INDEX_PATH => &self.index,
+            _ => &self.excel,
+        };
+        file.clone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no file {path}")))
     }
 
@@ -224,6 +229,8 @@ fn import() -> Import {
         csv_file_name: CSV_FILE_NAME.to_string(),
         unpivot: None,
         extra_columns_to: None,
+        index_file: None,
+        campaign: None,
     }
 }
 
@@ -234,6 +241,7 @@ fn sheet_names(names: &[&str]) -> SheetNames {
 fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
     FakeEnvironment {
         excel: Some(excel),
+        index: None,
         dkan: Some(dkan),
         connections: Vec::new(),
         error_log: Vec::new(),
@@ -989,4 +997,523 @@ fn a_missing_sheet_among_those_given_stops_the_run_before_the_upload() {
         vec![Call::CheckLogin, dataset_title(), data_dictionary()]
     );
     assert!(outcome.saved_csv.is_empty());
+}
+
+/// The path given with --index in these tests; the fake environment serves the index at it
+const INDEX_PATH: &str = "data/Master data index.xlsx";
+
+/// A Master data index with one matrix, one station and one Station mapping row
+fn index_workbook() -> Vec<u8> {
+    test_workbook_with_sheets(&[
+        (
+            "Matrix mapping",
+            &[
+                vec![
+                    Text("Sample matrix"),
+                    Text("matrix"),
+                    Text("matrix_code"),
+                    Text("submatrix"),
+                ],
+                vec![Text("seawater"), Text("Seawater"), Text("SW"), Empty],
+                vec![
+                    Text("bottom seawater"),
+                    Text("Seawater"),
+                    Text("SW"),
+                    Text("bottom"),
+                ],
+                vec![Text("field data"), Empty, Empty, Empty],
+            ],
+        ),
+        (
+            "Stations",
+            &[
+                vec![
+                    Text("station_id"),
+                    Text("case_study_code"),
+                    Text("campaign_code"),
+                    Text("source_station_labels"),
+                ],
+                vec![Text("ST01"), Text("C01"), Text("ESP25"), Text("OBM_ST01")],
+            ],
+        ),
+        (
+            "Station mapping",
+            &[
+                vec![
+                    Text("source_file"),
+                    Text("row_start"),
+                    Text("row_end"),
+                    Text("campaign_code"),
+                    Text("station_id"),
+                ],
+                vec![
+                    Text("samples.xlsx"),
+                    Number(2.0),
+                    Number(9.0),
+                    Text("ESP25"),
+                    Text("ST01"),
+                ],
+            ],
+        ),
+    ])
+}
+
+fn import_with_index() -> Import {
+    Import {
+        index_file: Some(INDEX_PATH.to_string()),
+        ..import()
+    }
+}
+
+/// The top of the run log of an import given the index
+fn header_with_index(dataset_name: &str, dictionary_name: &str) -> String {
+    header(dataset_name, dictionary_name).replacen(
+        "Excel sheet: Sheet1\n",
+        "Excel sheet: Sheet1\nMaster data index: Master data index.xlsx\n",
+        1,
+    )
+}
+
+/// A Sample sheet's data dictionary with the fields the index fills in, but `without`
+fn index_dictionary(without: Option<&str>) -> Value {
+    let fields: Vec<Value> = [
+        json!({"name": "sample_tag", "title": "Sample Tag", "type": "string",
+               "constraints": {"required": true}}),
+        json!({"name": "sample_code", "title": "Sample Code", "type": "string"}),
+        json!({"name": "source_sample_code", "title": "Source Sample Code", "type": "string"}),
+        // As in the Samples dictionary: the asterisk marks it required
+        json!({"name": "station_label", "title": "Station Label*", "type": "string"}),
+        json!({"name": "station_id", "title": "Station ID", "type": "string"}),
+        json!({"name": "sample_matrix", "title": "Sample matrix*", "type": "string"}),
+        json!({"name": "sub_matrix", "title": "Sub matrix", "type": "string"}),
+        json!({"name": "date_of_sampling_start", "title": "Date of sampling start*", "type": "string"}),
+        json!({"name": "latitude", "title": "Latitude", "type": "number"}),
+        json!({"name": "longitude", "title": "Longitude", "type": "number"}),
+        json!({"name": "depth_m", "title": "Depth (m)", "type": "number"}),
+    ]
+    .into_iter()
+    .filter(|field| Some(field["name"].as_str().unwrap()) != without)
+    .collect();
+    json!({"title": "Samples", "fields": fields})
+}
+
+/// A sheet of these Sample Tag, Sample Code, Station Label and Sample matrix cells, each row
+/// sampled at the same date, position and depth
+fn matrix_sheet(rows: Vec<Vec<Cell>>) -> Vec<u8> {
+    // As in the templates
+    let mut sheet = vec![vec![
+        Text("Sample Tag"),
+        Text("Sample Code"),
+        Text("Station Label *"),
+        Text("Sample matrix *"),
+        Text("Date of sampling start *"),
+        Text("Latitude"),
+        Text("Longitude"),
+        Text("Depth (m)"),
+    ]];
+    sheet.extend(rows.into_iter().map(|mut row| {
+        row.extend([
+            Text("2025-07-25"),
+            Text("41 23.670 N"),
+            Text("002 15.727 E"),
+            Number(5.0),
+        ]);
+        row
+    }));
+    test_workbook(&sheet)
+}
+
+fn index_environment(sheet: Vec<u8>, without: Option<&str>) -> FakeEnvironment {
+    let mut dkan = dkan(None, None);
+    dkan.dictionary = index_dictionary(without);
+    let mut environment = environment(sheet, dkan);
+    environment.index = Some(index_workbook());
+    environment
+}
+
+#[test]
+fn an_index_normalises_the_matrix_finds_the_stations_and_leaves_out_what_is_not_a_sample() {
+    let sheet = matrix_sheet(vec![
+        vec![
+            Text("S1"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
+        vec![
+            Text("S2"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("field data"),
+        ],
+        vec![Text("S3"), Empty, Text("N/A"), Text("seawater")],
+        vec![
+            Text("S4"),
+            Text("OBM_ST01_1"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+    // S1 and S4 share a Sample Code: one parent sample
+    let place = "2025-07-25,41.3945,2.2621166666666666,5";
+    let csv = format!("sample_tag,sample_code,source_sample_code,station_label,station_id,sample_matrix,sub_matrix,date_of_sampling_start,latitude,longitude,depth_m
+S1,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom,{place}
+S3,ONE-BLUE_C01_ESP25_ST01_SW_000002,,N/A,ST01,Seawater,,{place}
+S4,ONE-BLUE_C01_ESP25_ST01_SW_000001,OBM_ST01_1,OBM_ST01,ST01,Seawater,bottom,{place}
+");
+    let expected = vec![(CSV_FILE_NAME.to_string(), csv)];
+    assert_eq!(outcome.saved_csv, expected);
+    let summary =
+        "✅ Master data index: 3 Sample matrix value(s), 1 station(s), 1 Station mapping row(s)
+";
+    let top = header_with_index(DATASET_TITLE, "Samples");
+    assert!(
+        outcome.log.starts_with(&format!("{top}{summary}")),
+        "{}",
+        outcome.log
+    );
+    let normalised = "✅ Sample matrix normalised with the Master data index in 3 row(s)
+  \"Bottom Seawater\" → Seawater, sub-matrix \"bottom\": 2 row(s)
+  \"seawater\" → Seawater, no sub-matrix: 1 row(s)
+  \"field data\" is not a sample in the Master data index: row(s) 3 left out
+✅ Station found for 3 row(s) (campaign(s) ESP25): 2 by Station Label, 1 by Station mapping row
+✅ Sample code given to 3 row(s), in 2 parent sample(s)
+";
+    assert!(outcome.log.contains(normalised), "{}", outcome.log);
+    assert!(
+        outcome.stdout.contains("✅ Station found for 3 row(s)"),
+        "{}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn a_dictionary_without_a_field_the_index_fills_in_stops_the_run_before_the_upload() {
+    for field in [
+        "sub_matrix",
+        "station_id",
+        "sample_code",
+        "sample_tag",
+        "source_sample_code",
+    ] {
+        let sheet = matrix_sheet(vec![vec![
+            Text("S1"),
+            Empty,
+            Text("OBM_ST01"),
+            Text("seawater"),
+        ]]);
+
+        let outcome = run_import(&import_with_index(), index_environment(sheet, Some(field)));
+
+        let expected = format!(
+            "The data dictionary has no field named \"{field}\", which the importer fills in with the Master data index. Add it to the data dictionary and try again."
+        );
+        assert_eq!(outcome.error.as_deref(), Some(expected.as_str()));
+        assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+        assert!(outcome.saved_csv.is_empty());
+    }
+}
+
+#[test]
+fn a_matrix_the_index_lacks_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST01"), Text("Snow")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "1 Sample matrix value(s) are not in the Master data index. Add them to its Matrix mapping sheet, or correct the rows, and try again:
+  \"Snow\": row(s) 3";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+    assert_eq!(
+        outcome.calls,
+        vec![Call::CheckLogin, dataset_title(), data_dictionary()]
+    );
+}
+
+/// The validation report follows, as the template marks the Sample matrix required
+#[test]
+fn a_blank_matrix_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST01"), Empty],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "Some rows have no Sample matrix, which their new Sample code needs. Fill it in and try again: row(s) 3";
+    let error = outcome.error.clone().unwrap_or_default();
+    assert!(error.starts_with(&format!("{expected}\n")), "{error}");
+    assert!(outcome.saved_csv.is_empty());
+}
+
+/// The index of a template of two campaigns, as the Arctic one: row 2 is of ESP25, row 3 of
+/// ESP26, each with a station labelled OBM_ST01
+fn two_campaigns_index_workbook() -> Vec<u8> {
+    test_workbook_with_sheets(&[
+        (
+            "Matrix mapping",
+            &[
+                vec![
+                    Text("Sample matrix"),
+                    Text("matrix"),
+                    Text("matrix_code"),
+                    Text("submatrix"),
+                ],
+                vec![Text("seawater"), Text("Seawater"), Text("SW"), Empty],
+            ],
+        ),
+        (
+            "Stations",
+            &[
+                vec![
+                    Text("station_id"),
+                    Text("case_study_code"),
+                    Text("campaign_code"),
+                    Text("source_station_labels"),
+                ],
+                vec![Text("ST01"), Text("C01"), Text("ESP25"), Text("OBM_ST01")],
+                vec![Text("ST01"), Text("C01"), Text("ESP26"), Text("OBM_ST01")],
+            ],
+        ),
+        (
+            "Station mapping",
+            &[
+                vec![
+                    Text("source_file"),
+                    Text("row_start"),
+                    Text("row_end"),
+                    Text("campaign_code"),
+                    Text("station_id"),
+                ],
+                vec![
+                    Text("samples.xlsx"),
+                    Number(2.0),
+                    Number(2.0),
+                    Text("ESP25"),
+                    Text("ST01"),
+                ],
+                vec![
+                    Text("samples.xlsx"),
+                    Number(3.0),
+                    Number(3.0),
+                    Text("ESP26"),
+                    Text("ST01"),
+                ],
+            ],
+        ),
+    ])
+}
+
+fn two_campaigns_sheet() -> Vec<u8> {
+    matrix_sheet(vec![
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST01"), Text("seawater")],
+    ])
+}
+
+fn two_campaigns_environment() -> FakeEnvironment {
+    let mut environment = index_environment(two_campaigns_sheet(), None);
+    environment.index = Some(two_campaigns_index_workbook());
+    environment
+}
+
+/// Each campaign has a dataset of its own
+#[test]
+fn only_the_rows_of_the_campaign_given_are_imported() {
+    let import = Import {
+        campaign: Some("ESP26".to_string()),
+        ..import_with_index()
+    };
+
+    let outcome = run_import(&import, two_campaigns_environment());
+
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+    let csv = "sample_tag,sample_code,source_sample_code,station_label,station_id,sample_matrix,sub_matrix,date_of_sampling_start,latitude,longitude,depth_m
+S2,ONE-BLUE_C01_ESP26_ST01_SW_000001,,OBM_ST01,ST01,Seawater,,2025-07-25,41.3945,2.2621166666666666,5
+";
+    assert_eq!(
+        outcome.saved_csv,
+        vec![(CSV_FILE_NAME.to_string(), csv.to_string())]
+    );
+    let logged = "
+  Rows of campaign ESP25 left out, as only ESP26 is imported: row(s) 2
+✅ Sample code given to 1 row(s), in 1 parent sample(s)
+";
+    assert!(outcome.log.contains(logged), "{}", outcome.log);
+}
+
+/// Otherwise the rows of both campaigns would go into the one dataset
+#[test]
+fn a_sheet_of_two_campaigns_without_a_campaign_given_stops_the_run() {
+    let outcome = run_import(&import_with_index(), two_campaigns_environment());
+
+    let expected = "The sheet holds the rows of campaigns ESP25, ESP26, and each campaign has a dataset of its own. Give --campaign with the campaign of the dataset and try again.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn a_station_not_found_stops_the_run_listing_its_rows() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Empty, Text("OBM_ST01"), Text("seawater")],
+        vec![Text("S2"), Empty, Text("OBM_ST99"), Text("seawater")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  Station Label \"obm_st99\" is not a label of any station of ESP25 in the Stations sheet: row(s) 3";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+/// Its campaign, and so its stations, come from its Station mapping rows
+#[test]
+fn a_file_the_index_does_not_map_stops_the_run() {
+    let sheet = matrix_sheet(vec![vec![
+        Text("S1"),
+        Empty,
+        Text("OBM_ST01"),
+        Text("seawater"),
+    ]]);
+    let import = Import {
+        excel_file: "data/other.xlsx".to_string(),
+        ..import_with_index()
+    };
+
+    let outcome = run_import(&import, index_environment(sheet, None));
+
+    let expected = "The Station mapping sheet of the Master data index has no row for \"other.xlsx\", so its campaign is unknown. Check the file name in its source_file column.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn a_sheet_without_a_sample_matrix_column_stops_the_run_with_an_index() {
+    let mut environment = index_environment(valid_sheet(), None);
+    environment.dkan.as_mut().unwrap().dictionary = json!({
+        "title": "Samples",
+        "fields": [
+            {"name": "sample_id", "title": "Sample ID", "type": "string"},
+            {"name": "depth", "title": "Depth", "type": "number"},
+            {"name": "sub_matrix", "title": "Sub matrix", "type": "string"},
+            {"name": "station_id", "title": "Station ID", "type": "string"},
+            {"name": "sample_code", "title": "Sample Code", "type": "string"},
+            {"name": "sample_tag", "title": "Sample Tag", "type": "string"},
+            {"name": "source_sample_code", "title": "Source Sample Code", "type": "string"},
+        ],
+    });
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "The sheet has no \"Sample matrix\" column, needed to normalise it with the Master data index.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn without_an_index_nothing_about_one_is_logged() {
+    let outcome = run_import(&import(), environment(valid_sheet(), dkan(None, None)));
+
+    assert_eq!(outcome.error, None);
+    assert!(
+        !outcome.log.contains("Master data index"),
+        "{}",
+        outcome.log
+    );
+}
+
+#[test]
+fn an_unreadable_index_stops_the_run_before_asking_for_the_password() {
+    // environment() gives no index
+    let outcome = run_import(
+        &import_with_index(),
+        environment(valid_sheet(), dkan(None, None)),
+    );
+
+    let expected = "Cannot read the Master data index \"data/Master data index.xlsx\": no file data/Master data index.xlsx";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.calls.is_empty());
+    let logged = format!(
+        "{}❌ {expected}\n{}",
+        header_with_index(NOT_REACHED, NOT_REACHED),
+        nothing_done()
+    );
+    assert_eq!(outcome.log, logged);
+}
+
+#[test]
+fn an_index_with_problems_stops_the_run_before_asking_for_the_password_listing_them() {
+    let mut environment = environment(valid_sheet(), dkan(None, None));
+    environment.index = Some(test_workbook_with_sheets(&[(
+        "Matrix mapping",
+        &[vec![
+            Text("Sample matrix"),
+            Text("matrix"),
+            Text("matrix_code"),
+            Text("submatrix"),
+        ]],
+    )]));
+
+    let outcome = run_import(&import_with_index(), environment);
+
+    let expected = "The Master data index cannot be used:
+  - The sheet \"Stations\" is missing.
+  - The sheet \"Station mapping\" is missing.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+    assert!(outcome.calls.is_empty());
+    assert!(outcome.saved_csv.is_empty());
+}
+
+fn two_sample_rows() -> Vec<u8> {
+    matrix_sheet(vec![
+        vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
+        vec![
+            Text("S2"),
+            Text("C2"),
+            Text("OBM_ST01"),
+            Text("Bottom Seawater"),
+        ],
+    ])
+}
+
+#[test]
+fn the_index_takes_one_sheet() {
+    let import = Import {
+        sheet_names: sheet_names(&["Sample", "Other"]),
+        ..import_with_index()
+    };
+
+    let outcome = run_import(&import, index_environment(two_sample_rows(), None));
+
+    let expected = "--index normalises one Sample sheet: give --sheet-name once.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty());
+}
+
+#[test]
+fn rows_that_cannot_be_given_a_sample_code_stop_the_run_before_the_upload() {
+    let sheet = matrix_sheet(vec![
+        vec![Text("S1"), Text("C1"), Text("OBM_ST01"), Text("seawater")],
+        vec![Empty, Empty, Text("OBM_ST01"), Text("seawater")],
+    ]);
+
+    let outcome = run_import(&import_with_index(), index_environment(sheet, None));
+
+    let expected = "Some rows cannot be given a Sample code. Correct the rows or the Master data index and try again:
+  No Sample Tag and no Sample Code, so results could not be matched to the row: row(s) 3";
+    // With the validation report: the fixture's dictionary requires the Sample Tag
+    let error = outcome.error.clone().unwrap_or_default();
+    assert!(error.starts_with(&format!("{expected}\n")), "{error}");
+    assert!(outcome.saved_csv.is_empty());
+    assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
 }

@@ -59,6 +59,8 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
+- **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised and gives them their new Sample code. Only one `--sheet-name`. See [Master data index](#master-data-index)
+- **`--campaign CODE`** (optional, with `--index`) - Import only the rows of this campaign, such as `ARC23`. Needed for a sheet holding the rows of several campaigns (the Arctic one), as each campaign has a dataset of its own. See [Master data index](#master-data-index)
 
 ### Unpivoting a wide sheet
 
@@ -195,6 +197,44 @@ ST01-b     | {"Remark 3":"Super dirty","Slice num":2}
 - The JSON is validated like any other value, so a field with a maximum length refuses rows whose JSON is longer.
 - Data in a column without a header is still refused.
 - Before validating, it prints what it will do, for example: `Moving 2 extra column(s) into Remark 3: column C "Slice num", column D "DNA (Yes/No)"; 2 row(s) have extra data.`
+
+### Master data index
+
+`--index` gives the Master data index workbook (`.xlsx`), whose sheets say how each Sample row is normalised: **Matrix mapping** (each Sample matrix written in a template, with the uniform matrix, its code and sub-matrix), **Stations** (each station of a campaign, with the labels templates use for it) and **Station mapping** (the station of rows of a template).
+
+```bash
+dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
+```
+
+The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, two Station mapping rows giving the same row of a file, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
+
+What it changes in each row (not with `--unpivot`):
+
+- **Sample matrix** becomes the matrix the Matrix mapping sheet gives it, ignoring capitals and surrounding spaces: `Bottom seawater` → `Seawater`.
+- **The sub-matrix** (`bottom`, or nothing) goes to the data dictionary field named `sub_matrix`, which the dictionary must have; the run stops before reading the sheet otherwise.
+- **Rows the index says are not samples** (a matrix value with no matrix, such as `field data` or `N/A`) are left out, and their rows listed in the run log.
+- **A matrix value the index does not have** stops the run, listing its rows with the validation errors.
+- **A blank matrix** stops the run, listing its rows: the new Sample code needs the matrix code.
+- **The station's ID** goes to the data dictionary field named `station_id`, which the dictionary must have. The template's campaigns are those of its rows in Station mapping, found by its file name (a file Station mapping does not name, or whose rows give no campaign, stops the run). A row with a Station Label gets the station with that label in the Stations sheet (`source_station_labels`, ignoring capitals and surrounding spaces) of its own Station mapping row's campaign, or of any of the template's campaigns when no row with a campaign gives it: in the Arctic template, ARC23's and ARC24's stations may share an ID and a label; a row labelled `N/A` or blank gets the station Station mapping gives its row number. The Station Label is kept as written. A label no station has, a label of two stations, or a row with neither stops the run, listing the rows.
+- **One campaign per dataset.** A template whose Station mapping rows give several campaigns, such as the Arctic one (ARC23, ARC24), is imported once per campaign with `--campaign`: the rows whose station is of another campaign are left out and listed in the run log (a row whose station was not found is kept, as it stops the run). Without `--campaign` such a template stops the run; a `--campaign` the template's Station mapping rows don't give also stops it.
+
+The run log lists each value written, what it became, and in how many rows.
+
+### The new Sample code
+
+With `--index`, each row's **Sample Code** becomes `ONE-BLUE_<case study>_<campaign>_<station>_<matrix code>_<number>`, such as `ONE-BLUE_C01_ESP25_ST01_SW_000001`: the station's case study and campaign come from the Stations sheet, the matrix code from Matrix mapping. The Sample Tag is kept as written.
+
+The number, six digits, belongs to a **parent sample**, and its sub-samples share it:
+
+1. Rows with the same Sample Code, as the template writes it, are one parent.
+2. Rows with different Sample Codes are one parent when they have the same station, matrix code, sub-matrix, Date of sampling start, Latitude, Longitude and Depth (m): the bottles of one cast at one depth. A blank cell matches a blank one, as the Irish Sea and Aegean templates record no depth. A row with no Latitude, Longitude and Depth at all says nothing about where it was taken (the on-board BACO experiment of the Spanish Coast template), so it is joined to no other row by this rule. The sheet must have these four columns, or the run stops.
+3. A row without a Sample Code is a parent of its own.
+
+The number is unique among the codes with the same prefix (case study, campaign, station and matrix code), and each campaign comes from one template, so imports of different templates never compete for numbers.
+
+**The codes come from the sheet alone.** The parents of each prefix are numbered 1, 2, 3… in sheet order, so the same sheet and Master data index always give the same codes. Nothing is read from DKAN or stored anywhere else: the Excel file is the source. A corrected sheet may renumber its parents (a row added above others, a depth or station corrected, a row deleted), so **import a template's samples and its results again together**, never the samples alone once results carry the codes. The template's own Sample Code is kept in the field `source_sample_code`: with the Sample Tag, it is what results are matched to their sample by. The data dictionary must have the fields `sample_code`, `sample_tag` and `source_sample_code`.
+
+These stop the run, listing the rows, before anything is saved: rows sharing a Sample Code with different stations or matrices; a row with neither Sample Tag nor Sample Code (results could not be matched to it); a station without a campaign; more than 999,999 parents with one prefix. `--index` takes one `--sheet-name`, as the parents of one sheet are numbered together.
 
 ### Merging several sheets
 

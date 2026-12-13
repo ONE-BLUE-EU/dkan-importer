@@ -1504,11 +1504,6 @@ impl ExcelValidator {
             return Err(anyhow::anyhow!("No sheets to merge."));
         };
 
-        // Configure CSV writer to quote fields when necessary (e.g., when they contain commas)
-        let mut wtr = csv::WriterBuilder::new()
-            .quote_style(csv::QuoteStyle::Necessary)
-            .from_writer(Vec::new());
-
         // Map Excel headers (titles) to dictionary names for CSV output
         let csv_headers: Vec<String> = first
             .headers
@@ -1521,17 +1516,19 @@ impl ExcelValidator {
             })
             .collect();
 
-        // Write headers using dictionary names - no manual escaping needed, csv writer handles it
-        wtr.write_record(&csv_headers)?;
-
+        let mut csv = Vec::new();
+        append_record(&mut csv, &csv_headers, "the header")?;
         for sheet in sheets {
-            for (_row_number, json_obj) in &sheet.rows {
-                wtr.write_record(sheet.csv_record(json_obj))?;
+            for (row_number, json_obj) in &sheet.rows {
+                let fields: Vec<String> = sheet
+                    .csv_record(json_obj)
+                    .into_iter()
+                    .map(dkan_escaped)
+                    .collect();
+                append_record(&mut csv, &fields, &format!("row {row_number}"))?;
             }
         }
-
-        wtr.into_inner()
-            .map_err(|e| anyhow::anyhow!("Cannot write the CSV: {}", e.error()))
+        Ok(csv)
     }
 
     /// Refused, naming the first sheet that differs, unless every sheet of `sheets` has the same
@@ -1556,6 +1553,75 @@ impl ExcelValidator {
     /// The name of the sheet read
     pub fn sheet_name(&self) -> &str {
         &self.sheet_name
+    }
+
+    /// Normalise the Sample matrix of the rows with `index`, the sub-matrix going to
+    /// `sub_matrix_field`; see [`crate::master_index::MasterIndex::normalise_matrix`]. A value
+    /// the index lacks is a problem that stops the run once the rows are validated, reported with
+    /// the validation errors.
+    pub fn normalise_matrix(
+        &mut self,
+        index: &crate::master_index::MasterIndex,
+        sub_matrix_field: &str,
+    ) -> std::result::Result<crate::master_index::MatrixNormalised, String> {
+        let outcome =
+            index.normalise_matrix(&mut self.headers, &mut self.rows, sub_matrix_field)?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
+    }
+
+    /// Set the station of the rows of `source_file`'s sheet with `index`, its ID going to
+    /// `station_field`; see [`crate::master_index::MasterIndex::assign_stations`]. A row whose
+    /// station is not found is a problem that stops the run once the rows are validated.
+    pub fn assign_stations(
+        &mut self,
+        index: &crate::master_index::MasterIndex,
+        source_file: &str,
+        station_field: &str,
+    ) -> std::result::Result<crate::master_index::StationsAssigned, String> {
+        let outcome = index.assign_stations(
+            source_file,
+            &mut self.headers,
+            &mut self.rows,
+            station_field,
+        )?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
+    }
+
+    /// Keep the rows of `campaign` only; see
+    /// [`crate::master_index::StationsAssigned::keep_campaign`]
+    pub fn keep_campaign(
+        &mut self,
+        stations: &crate::master_index::StationsAssigned,
+        campaign: Option<&str>,
+    ) -> std::result::Result<crate::master_index::CampaignKept, String> {
+        stations.keep_campaign(&mut self.rows, campaign)
+    }
+
+    /// Give the rows their new Sample code; see [`crate::sample_code::assign_sample_codes`]. What
+    /// stops the run is reported once the rows are validated.
+    pub fn assign_sample_codes(
+        &mut self,
+        matrix: &crate::master_index::MatrixNormalised,
+        stations: &crate::master_index::StationsAssigned,
+        columns: crate::sample_code::CodeColumns<'_>,
+    ) -> std::result::Result<crate::sample_code::SampleCodes, String> {
+        let outcome = crate::sample_code::assign_sample_codes(
+            &mut self.headers,
+            &mut self.rows,
+            &matrix.matrix_codes,
+            &stations.stations,
+            columns,
+        )?;
+        if let Some(problem) = outcome.problem() {
+            self.problems.push(problem);
+        }
+        Ok(outcome)
     }
 
     /// The CSV record of a parsed row: one value per header, in header order
@@ -3824,6 +3890,82 @@ fn column_name(index: u32) -> String {
         }
         _ => format!("number {}", index.saturating_add(1)),
     }
+}
+
+/// The size of the blocks in which DKAN's datastore reads a CSV (`ImportJob::BYTES_PER_CHUNK`).
+/// It converts each block to UTF-8 on its own (`Encoding::toUTF8`), so a character whose bytes a
+/// block boundary cuts in two is stored garbled: `µm` as `Âµm`.
+pub const DKAN_IMPORT_BLOCK_BYTES: usize = 8192;
+
+/// Appends `fields` to `csv` as one record, quoted only where needed. When that would put a block
+/// boundary of DKAN's import (see [`DKAN_IMPORT_BLOCK_BYTES`]) inside a character, the first
+/// fields are quoted too, one more at a time, which shifts the bytes and leaves the values as
+/// they are. Refused, naming `what`, if no such record keeps the boundaries clear.
+fn append_record(csv: &mut Vec<u8>, fields: &[String], what: &str) -> Result<()> {
+    let start = csv.len();
+    for quoted in 0..=fields.len() {
+        let record = if quoted == 0 {
+            plain_record(fields)?
+        } else {
+            quoted_record(fields, quoted)
+        };
+        if !cuts_a_character(&record, start) {
+            csv.extend_from_slice(&record);
+            return Ok(());
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Cannot write {what} of the CSV so that DKAN's import reads it whole: a boundary of its \
+         {DKAN_IMPORT_BLOCK_BYTES}-byte blocks falls inside a character however it is quoted."
+    ))
+}
+
+/// `fields` as one CSV record, each quoted only when it holds a quote, comma or line break
+fn plain_record(fields: &[String]) -> Result<Vec<u8>> {
+    let mut wtr = csv::WriterBuilder::new()
+        .quote_style(csv::QuoteStyle::Necessary)
+        .from_writer(Vec::new());
+    wtr.write_record(fields)?;
+    wtr.into_inner()
+        .map_err(|e| anyhow::anyhow!("Cannot write the CSV: {}", e.error()))
+}
+
+/// `fields` as one CSV record whose first `quoted` non-empty fields are quoted whatever they hold
+fn quoted_record(fields: &[String], quoted: usize) -> Vec<u8> {
+    let mut record = fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| {
+            let needs_quotes = field.contains(['"', ',', '\n', '\r']);
+            if (i < quoted && !field.is_empty()) || needs_quotes {
+                format!("\"{}\"", field.replace('"', "\"\""))
+            } else {
+                field.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    record.push('\n');
+    record.into_bytes()
+}
+
+/// Whether `record`, written at byte `start` of the CSV, has a block boundary of DKAN's import
+/// inside one of its characters: the byte at the boundary continues a character begun before it.
+fn cuts_a_character(record: &[u8], start: usize) -> bool {
+    record.iter().enumerate().any(|(i, byte)| {
+        byte & 0b1100_0000 == 0b1000_0000
+            && start
+                .checked_add(i)
+                .is_some_and(|at| at.is_multiple_of(DKAN_IMPORT_BLOCK_BYTES))
+    })
+}
+
+/// `value` with each `\` doubled. DKAN's datastore parses the CSV with `\` as an escape
+/// character, inside quoted fields and out: it drops the `\` and keeps the character after it, so
+/// a single `\` would vanish, and one before a quote breaks the parse and stops the import there.
+/// Doubled, DKAN stores it once.
+fn dkan_escaped(value: String) -> String {
+    value.replace('\\', "\\\\")
 }
 
 #[cfg(test)]

@@ -6,8 +6,12 @@ use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::DataDictionary;
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::Result;
+use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
+use excel_core::sample_code::{
+    CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
+};
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 /// The heading of the validation report in the error log
@@ -70,13 +74,18 @@ pub struct Import {
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
+    /// The path of the Master data index, as given; see [`MasterIndex`]
+    pub index_file: Option<String>,
+    /// The campaign whose rows are imported, with the index; see
+    /// [`excel_core::master_index::StationsAssigned::keep_campaign`]
+    pub campaign: Option<String>,
 }
 
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
     type Dkan: Dkan;
 
-    /// The bytes of the Excel file at `path`
+    /// The bytes of the Excel file at `path`: the file imported, or the Master data index
     fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>>;
 
     /// DKAN at `base_url`, logged in as `username`: asking for the password, unless it was given
@@ -130,6 +139,9 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
             .iter()
             .map(|sheet| format!("Excel sheet: {sheet}")),
     );
+    if let Some(index_file) = &import.index_file {
+        lines.push(format!("Master data index: {}", file_name(index_file)));
+    }
     lines.extend([
         format!("Dataset Name: {dataset_name}"),
         format!("Dataset ID: {}", import.dataset_id),
@@ -146,6 +158,8 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
 struct Reached<D> {
     dkan: D,
     workbook: Vec<u8>,
+    /// When given
+    index: Option<MasterIndex>,
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
     data_dictionary: Result<DataDictionary>,
@@ -157,10 +171,28 @@ fn reach_dkan<E: Environment>(
 ) -> std::result::Result<Reached<E::Dkan>, Box<dyn std::error::Error>> {
     // Before asking for anything: the login is sent with basic auth
     let base_url: HttpsUrl = import.base_url.parse()?;
+    // The Sample codes of one sheet are numbered together
+    if import.index_file.is_some() && import.sheet_names.merged().is_some() {
+        return Err(
+            "--index normalises one Sample sheet: give --sheet-name once."
+                .to_string()
+                .into(),
+        );
+    }
     // Before asking for the password
     let workbook = environment
         .read_excel(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
+    // Also before asking for the password: a wrong index stops the run
+    let index = match &import.index_file {
+        None => None,
+        Some(path) => {
+            let bytes = environment
+                .read_excel(path)
+                .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
+            Some(MasterIndex::parse(&bytes)?)
+        }
+    };
 
     let dkan = environment.connect(base_url, &import.username)?;
     // A bad login must stop the run before anything is written
@@ -174,6 +206,7 @@ fn reach_dkan<E: Environment>(
     Ok(Reached {
         dkan,
         workbook,
+        index,
         dataset_name,
         data_dictionary,
     })
@@ -301,13 +334,41 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     let Reached {
         dkan,
         workbook,
+        index,
         data_dictionary,
         ..
     } = reached?;
+    if let Some(index) = &index {
+        log.info(&format!("✅ {}", index.summary()))?;
+    }
     let data_dictionary = data_dictionary?;
     let json_schema = data_dictionary.to_json_schema()?;
     let title_to_name_mapping =
         DataDictionary::create_title_to_name_mapping(&data_dictionary.fields)?;
+    // Before reading the sheets: without these fields, normalised rows cannot be uploaded
+    let normalise = match index {
+        None => None,
+        Some(index) => {
+            let titles = |name| field_title(&title_to_name_mapping, name);
+            let (sub_matrix, station) = (
+                titles(SUB_MATRIX_FIELD_NAME)?,
+                titles(STATION_ID_FIELD_NAME)?,
+            );
+            let (sample_code, sample_tag, source_sample_code) = (
+                titles(SAMPLE_CODE_FIELD_NAME)?,
+                titles(SAMPLE_TAG_FIELD_NAME)?,
+                titles(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
+            );
+            Some(Normalise {
+                index,
+                sub_matrix,
+                station,
+                sample_code,
+                sample_tag,
+                source_sample_code,
+            })
+        }
+    };
 
     let merged = import.sheet_names.merged();
     let mut sheets = Vec::new();
@@ -323,8 +384,32 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         if let Some(field) = &import.extra_columns_to {
             builder = builder.extra_columns_to(field);
         }
-        let validator = builder.build()?;
+        let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
+        if let Some(normalise) = &normalise {
+            let matrix = validator.normalise_matrix(&normalise.index, &normalise.sub_matrix)?;
+            log.info(&format!(
+                "✅ Sample matrix normalised with the Master data index in {} row(s)",
+                matrix.count()
+            ))?;
+            log.notes(&matrix.lines())?;
+            let stations = validator.assign_stations(
+                &normalise.index,
+                file_name(&import.excel_file),
+                &normalise.station,
+            )?;
+            log.info(&stations.line())?;
+            let kept = validator.keep_campaign(&stations, import.campaign.as_deref())?;
+            log.notes(&kept.lines())?;
+            let columns = CodeColumns {
+                sample_code: &normalise.sample_code,
+                sample_tag: &normalise.sample_tag,
+                source_sample_code: &normalise.source_sample_code,
+                sub_matrix: &normalise.sub_matrix,
+            };
+            let codes = validator.assign_sample_codes(&matrix, &stations, columns)?;
+            log.info(&codes.line())?;
+        }
         sheets.push(validator);
     }
     let rows = sheets
@@ -401,6 +486,34 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         *replaced = Replaced::Deleted(previous);
     }
     Ok(())
+}
+
+/// What normalising the rows with the Master data index needs: the index, and the titles of the
+/// data dictionary fields it fills in
+struct Normalise {
+    index: MasterIndex,
+    sub_matrix: String,
+    station: String,
+    sample_code: String,
+    sample_tag: String,
+    source_sample_code: String,
+}
+
+/// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused
+/// when the dictionary has none, as the index fills it in
+fn field_title(
+    title_to_name_mapping: &HashMap<String, String>,
+    name: &str,
+) -> Result<String, String> {
+    title_to_name_mapping
+        .iter()
+        .find(|(_, field)| field.as_str() == name)
+        .map(|(title, _)| title.clone())
+        .ok_or_else(|| {
+            format!(
+                "The data dictionary has no field named \"{name}\", which the importer fills in with the Master data index. Add it to the data dictionary and try again."
+            )
+        })
 }
 
 /// Log what reading the sheet of `validator` did: its summaries, the converted rows, every

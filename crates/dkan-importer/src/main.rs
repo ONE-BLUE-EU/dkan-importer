@@ -211,6 +211,48 @@ struct Args {
         verbatim_doc_comment
     )]
     extra_columns_to: Option<String>,
+
+    /// The Master data index workbook (.xlsx), which says how Sample rows are normalised.
+    /// Not with --unpivot.
+    ///
+    /// It is read and checked before asking for the password: a missing sheet or column
+    /// (Matrix mapping, Stations, Station mapping), or a cell its rows cannot be read
+    /// with, stops the run, listing every problem.
+    ///
+    /// Each row's "Sample matrix" becomes the matrix its Matrix mapping sheet gives it
+    /// (ignoring capitals and surrounding spaces), and its sub-matrix goes to the data
+    /// dictionary field named "sub_matrix", which must exist. Rows whose matrix the index
+    /// says is not a sample (such as "field data") are left out, and listed in the run
+    /// log. A matrix the index does not have stops the run, listing its rows.
+    ///
+    /// Each row's Sample Code becomes ONE-BLUE_<case study>_<campaign>_<station>_<matrix
+    /// code>_<number>. Rows with the same Sample Code are one parent sample, sharing the
+    /// number; so are rows with different Sample Codes but the same station, matrix,
+    /// sub-matrix, Date of sampling start, Latitude, Longitude and Depth; a row without a
+    /// Sample Code is a parent of its own. The template's Sample Code is kept in the field
+    /// "source_sample_code". The parents of each station and matrix are numbered from 1 in
+    /// sheet order, so the same sheet always gives the same codes, and a corrected sheet may
+    /// renumber them: import its samples and results again together. Only one --sheet-name.
+    ///
+    /// Example:
+    ///   dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "unpivot",
+        verbatim_doc_comment
+    )]
+    index: Option<String>,
+
+    /// With --index: import only the rows of this campaign (its campaign_code in the Master
+    /// data index, such as ARC23). Needed when the sheet holds the rows of several campaigns,
+    /// as the Arctic one does, since each campaign has a dataset of its own: the rows of the
+    /// others are left out, and listed in the run log. Without it, such a sheet stops the run.
+    ///
+    /// Example:
+    ///   dkan-importer ... --index "Master data index.xlsx" --campaign ARC23
+    #[arg(long, value_name = "CODE", requires = "index", verbatim_doc_comment)]
+    campaign: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -247,6 +289,8 @@ fn main() -> ExitCode {
         csv_file_name: files.csv,
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
+        index_file: arguments.index,
+        campaign: arguments.campaign,
     };
     let mut environment = Terminal {
         password: arguments.password,
