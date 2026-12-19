@@ -43,7 +43,7 @@ struct Args {
     /// validated on its own, and nothing is uploaded unless every one is accepted.
     ///
     /// Example, merging the analytical results of two matrices:
-    ///   dkan-importer ... --unpivot --headers-column "Sample Tag" \
+    ///   dkan-importer ... --unpivot-chemistry --headers-column "Sample Tag" \
     ///     --sheet-name "Analytical results (Air)" \
     ///     --sheet-name "Analytical results (Sediment)"
     #[arg(long, default_value = "Sheet1", verbatim_doc_comment)]
@@ -77,7 +77,7 @@ struct Args {
     ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Analytical results" \
-    ///     --unpivot --headers-column "Sample Tag" --values-column "Concentration"
+    ///     --unpivot-chemistry --headers-column "Sample Tag" --values-column "Concentration"
     ///
     ///   Substance name | ST01_Surface | ST02_Surface
     ///   Okadaic acid   | 0.88         | 0.40
@@ -93,33 +93,33 @@ struct Args {
         help_heading = "Unpivot",
         verbatim_doc_comment
     )]
-    unpivot: bool,
+    unpivot_chemistry: bool,
 
     /// The data dictionary field that receives each sample column's header.
-    /// Only with --unpivot.
+    /// Only with --unpivot-chemistry.
     #[arg(
         long,
         value_name = "FIELD",
-        requires = "unpivot",
+        requires = "unpivot_chemistry",
         help_heading = "Unpivot",
         verbatim_doc_comment
     )]
     headers_column: Option<String>,
 
     /// The data dictionary field that receives each sample cell's value.
-    /// Only with --unpivot.
+    /// Only with --unpivot-chemistry.
     #[arg(
         long,
         value_name = "FIELD",
         default_value = "Concentration",
-        requires = "unpivot",
+        requires = "unpivot_chemistry",
         help_heading = "Unpivot",
         verbatim_doc_comment
     )]
     values_column: String,
 
     /// The text a sample cell may hold instead of a number, when the values
-    /// column is a text field. Only with --unpivot.
+    /// column is a text field. Only with --unpivot-chemistry.
     ///
     /// Analytical results do not always have a number: a substance can be
     /// below the limit of detection (<LOD) or of quantification (<LOQ), or
@@ -139,7 +139,7 @@ struct Args {
     /// used: the field already refuses all text, including these markers.
     ///
     /// Example:
-    ///   dkan-importer ... --unpivot --headers-column "Sample Tag" \
+    ///   dkan-importer ... --unpivot-chemistry --headers-column "Sample Tag" \
     ///     --values-markers "<LOD" "<LOQ" "<MDL"
     #[arg(
         long,
@@ -147,7 +147,7 @@ struct Args {
         num_args = 1..,
         default_values = DEFAULT_VALUES_MARKERS,
         value_parser = parse_values_marker,
-        requires = "unpivot",
+        requires = "unpivot_chemistry",
         help_heading = "Unpivot",
         verbatim_doc_comment
     )]
@@ -167,7 +167,7 @@ struct Args {
     /// dictionary field.
     ///
     /// Example:
-    ///   dkan-importer ... --unpivot --headers-column "Sample Tag" \
+    ///   dkan-importer ... --unpivot-chemistry --headers-column "Sample Tag" \
     ///     --marker-limits "<LOQ=Limit of quantification"
     #[arg(
         long,
@@ -175,7 +175,7 @@ struct Args {
         num_args = 1..,
         default_values = DEFAULT_MARKER_LIMITS,
         value_parser = clap::value_parser!(MarkerLimit),
-        requires = "unpivot",
+        requires = "unpivot_chemistry",
         help_heading = "Unpivot",
         verbatim_doc_comment
     )]
@@ -188,7 +188,7 @@ struct Args {
     /// data in those columns, FIELD gets a JSON object of their non-blank cells,
     /// keyed by header in sheet order. Text already in FIELD is kept in the
     /// object under FIELD's own header, first. Rows without such data keep FIELD
-    /// as it is. Not with --unpivot.
+    /// as it is. Not with --unpivot-chemistry.
     ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Sample" --extra-columns-to "Remark 3"
@@ -207,13 +207,13 @@ struct Args {
         value_name = "FIELD",
         num_args = 0..=1,
         default_missing_value = "Remark 1",
-        conflicts_with = "unpivot",
+        conflicts_with = "unpivot_chemistry",
         verbatim_doc_comment
     )]
     extra_columns_to: Option<String>,
 
     /// The Master data index workbook (.xlsx), which says how Sample rows are normalised.
-    /// Not with --unpivot.
+    /// Not with --unpivot-chemistry.
     ///
     /// It is read and checked before asking for the password: a missing sheet or column
     /// (Matrix mapping, Stations, Station mapping), or a cell its rows cannot be read
@@ -239,7 +239,7 @@ struct Args {
     #[arg(
         long,
         value_name = "PATH",
-        conflicts_with = "unpivot",
+        conflicts_with = "unpivot_chemistry",
         verbatim_doc_comment
     )]
     index: Option<String>,
@@ -265,16 +265,16 @@ fn main() -> ExitCode {
         }
     };
     let files = RunFiles::now(&arguments.dataset_id, &sheet_names);
-    let unpivot = match (arguments.unpivot, arguments.headers_column) {
+    let unpivot = match (arguments.unpivot_chemistry, arguments.headers_column) {
         (true, Some(headers_column)) => Some(Unpivot {
             headers_column,
             values_column: arguments.values_column,
             values_markers: arguments.values_markers,
             marker_limits: arguments.marker_limits,
         }),
-        // clap makes --unpivot require --headers-column
+        // clap makes --unpivot-chemistry require --headers-column
         (true, None) => {
-            eprintln!("❌ --unpivot requires --headers-column");
+            eprintln!("❌ --unpivot-chemistry requires --headers-column");
             return ExitCode::FAILURE;
         }
         (false, _) => None,

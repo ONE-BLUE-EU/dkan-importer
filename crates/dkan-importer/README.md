@@ -53,22 +53,22 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--password`** (optional) - Password for authentication (will be prompted if not provided)
 - **`--dataset-id`** (required) - UUID of the existing DKAN dataset to add the CSV as a distribution
 - **`--sheet-name`** (optional) - Name of the Excel sheet to process (defaults to "Sheet1"). Give it more than once to merge several sheets into one CSV file. See [Merging several sheets](#merging-several-sheets)
-- **`--unpivot`** (optional) - Unpivot the sheet: one row per sample cell. Requires `--headers-column`. See [Unpivoting a wide sheet](#unpivoting-a-wide-sheet)
-- **`--headers-column`** (with `--unpivot` only) - The data dictionary field that receives each sample column's header
-- **`--values-column`** (with `--unpivot` only) - The data dictionary field that receives each sample cell's value (defaults to "Concentration")
-- **`--values-markers`** (with `--unpivot` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
-- **`--marker-limits`** (with `--unpivot` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
-- **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
+- **`--unpivot-chemistry`** (optional) - Unpivot the sheet: one row per sample cell. Requires `--headers-column`. See [Unpivoting a wide sheet](#unpivoting-a-wide-sheet)
+- **`--headers-column`** (with `--unpivot-chemistry` only) - The data dictionary field that receives each sample column's header
+- **`--values-column`** (with `--unpivot-chemistry` only) - The data dictionary field that receives each sample cell's value (defaults to "Concentration")
+- **`--values-markers`** (with `--unpivot-chemistry` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
+- **`--marker-limits`** (with `--unpivot-chemistry` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
+- **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot-chemistry`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
 - **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised and gives them their new Sample code. Only one `--sheet-name`. See [Master data index](#master-data-index)
 - **`--campaign CODE`** (optional, with `--index`) - Import only the rows of this campaign, such as `ARC23`. Needed for a sheet holding the rows of several campaigns (the Arctic one), as each campaign has a dataset of its own. See [Master data index](#master-data-index)
 
 ### Unpivoting a wide sheet
 
-Some sheets have one column per sample, for example "Analytical results": each row is a substance, and each sample column holds its concentration in that sample. `--unpivot` turns every sample cell into its own row:
+Some sheets have one column per sample, for example "Analytical results": each row is a substance, and each sample column holds its concentration in that sample. `--unpivot-chemistry` turns every sample cell into its own row:
 
 ```bash
 dkan-importer ... --sheet-name "Analytical results" \
-  --unpivot --headers-column "Sample Tag" --values-column "Concentration"
+  --unpivot-chemistry --headers-column "Sample Tag" --values-column "Concentration"
 ```
 
 ```
@@ -93,7 +93,7 @@ Okadaic acid   | ST02_Surface | 0.40
     row 4: Cell value: "2A"
     row 5: Cell value: "2"
   ```
-- `--headers-column` and `--values-column` are only accepted with `--unpivot`, and `--unpivot` needs `--headers-column`. Both must be data dictionary fields that are not columns in the sheet. Otherwise the run stops and lists the fields that can be used.
+- `--headers-column` and `--values-column` are only accepted with `--unpivot-chemistry`, and `--unpivot-chemistry` needs `--headers-column`. Both must be data dictionary fields that are not columns in the sheet. Otherwise the run stops and lists the fields that can be used.
 - The run also stops, before anything is written or uploaded, if the sheet does not start with data dictionary fields, has no sample columns, or has a data dictionary field among the sample columns.
 - Before validating, it prints what it will do, for example: `Keeping 9 column(s) A-I (Anal. Method Serial No. … Limit of quantification); unpivoting 74 column(s) J-CE (ST01_Surface … ST41_Bottom) into Sample Tag / Concentration: 518 row(s); 4 blank sample cell(s) skipped.` The blank cells are only mentioned when there are some.
 - Validation errors name the source row. The row data in the error log includes the sample column's header.
@@ -208,7 +208,7 @@ dkan-importer ... --sheet-name "Sample" --index "Master data index.xlsx"
 
 The index is read and checked before the password is asked for. A missing sheet or column, a blank required cell, an Excel error, a row range that is not one, two Station mapping rows giving the same row of a file, a station given twice in a campaign, or a Sample matrix given two different matrices (capitals and surrounding spaces are ignored) stops the run, listing every problem. The top of the run log names the index, and the next line says how much it holds.
 
-What it changes in each row (not with `--unpivot`):
+What it changes in each row (not with `--unpivot-chemistry`):
 
 - **Sample matrix** becomes the matrix the Matrix mapping sheet gives it, ignoring capitals and surrounding spaces: `Bottom seawater` → `Seawater`.
 - **The sub-matrix** (`bottom`, or nothing) goes to the data dictionary field named `sub_matrix`, which the dictionary must have; the run stops before reading the sheet otherwise.
@@ -241,7 +241,7 @@ These stop the run, listing the rows, before anything is saved: rows sharing a S
 Some workbooks split one kind of data over several sheets, for example the analytical results of each matrix: "Analytical results (column wate", "Analytical results (Air)", "Analytical results (Sediment)", ... Give `--sheet-name` once for each sheet to upload them together, as one CSV file and one distribution:
 
 ```bash
-dkan-importer ... --unpivot --headers-column "Sample Tag" \
+dkan-importer ... --unpivot-chemistry --headers-column "Sample Tag" \
   --sheet-name "Analytical results (column wate" \
   --sheet-name "Analytical results (Air)" \
   --sheet-name "Analytical results (Sediment)"

@@ -73,28 +73,28 @@ fn assert_usage_error(output: &Output, expected: &str) {
 fn headers_column_without_unpivot_is_refused() {
     let output = run(&["--headers-column", "Sample Tag"]);
 
-    assert_usage_error(&output, "--unpivot");
+    assert_usage_error(&output, "--unpivot-chemistry");
 }
 
 #[test]
 fn values_column_without_unpivot_is_refused() {
     let output = run(&["--values-column", "Concentration"]);
 
-    assert_usage_error(&output, "--unpivot");
+    assert_usage_error(&output, "--unpivot-chemistry");
 }
 
 #[test]
 fn values_markers_without_unpivot_is_refused() {
     let output = run(&["--values-markers", "<MDL"]);
 
-    assert_usage_error(&output, "--unpivot");
+    assert_usage_error(&output, "--unpivot-chemistry");
 }
 
 /// Several markers follow one flag, and the run gets past the arguments to the login check.
 #[test]
 fn unpivot_with_several_values_markers_is_accepted() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--values-markers",
@@ -112,7 +112,7 @@ fn unpivot_with_several_values_markers_is_accepted() {
 #[test]
 fn nd_as_a_values_marker_is_refused_as_it_gives_no_row() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--values-markers",
@@ -129,7 +129,7 @@ fn nd_as_a_values_marker_is_refused_as_it_gives_no_row() {
 #[test]
 fn lq_as_a_values_marker_is_refused_pointing_to_loq() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--values-markers",
@@ -145,7 +145,7 @@ fn lq_as_a_values_marker_is_refused_pointing_to_loq() {
 #[test]
 fn nq_as_a_values_marker_is_refused_pointing_to_loq() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--values-markers",
@@ -162,13 +162,13 @@ fn nq_as_a_values_marker_is_refused_pointing_to_loq() {
 fn marker_limits_without_unpivot_is_refused() {
     let output = run(&["--marker-limits", "<LOQ=Limit of quantification"]);
 
-    assert_usage_error(&output, "--unpivot");
+    assert_usage_error(&output, "--unpivot-chemistry");
 }
 
 #[test]
 fn a_marker_limit_without_a_field_is_refused() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--marker-limits",
@@ -182,7 +182,7 @@ fn a_marker_limit_without_a_field_is_refused() {
 #[test]
 fn unpivot_with_several_marker_limits_is_accepted() {
     let output = run(&[
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
         "--marker-limits",
@@ -198,16 +198,16 @@ fn unpivot_with_several_marker_limits_is_accepted() {
 
 #[test]
 fn unpivot_without_headers_column_is_refused() {
-    let output = run(&["--unpivot"]);
+    let output = run(&["--unpivot-chemistry"]);
 
     assert_usage_error(&output, "--headers-column <FIELD>");
 }
 
-/// `--values-column` has a default, so `--unpivot --headers-column` is a complete unpivot request:
+/// `--values-column` has a default, so `--unpivot-chemistry --headers-column` is a complete unpivot request:
 /// the run gets past the arguments and stops at the first network step, the login check.
 #[test]
 fn unpivot_with_headers_column_is_accepted() {
-    let output = run(&["--unpivot", "--headers-column", "Sample Tag"]);
+    let output = run(&["--unpivot-chemistry", "--headers-column", "Sample Tag"]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let expected_exit_code = Some(1);
@@ -228,7 +228,7 @@ fn help_groups_the_unpivot_flags_with_their_default_and_an_example() {
         .split_once("Unpivot:\n")
         .map(|(_, section)| section)
         .unwrap_or_else(|| panic!("no Unpivot section in:\n{help}"));
-    assert!(unpivot_section.contains("--unpivot"), "{help}");
+    assert!(unpivot_section.contains("--unpivot-chemistry"), "{help}");
     assert!(
         unpivot_section.contains("--headers-column <FIELD>"),
         "{help}"
@@ -260,7 +260,7 @@ fn help_groups_the_unpivot_flags_with_their_default_and_an_example() {
     );
     assert!(
         unpivot_section.contains(
-            "--unpivot --headers-column \"Sample Tag\" --values-column \"Concentration\""
+            "--unpivot-chemistry --headers-column \"Sample Tag\" --values-column \"Concentration\""
         ),
         "{help}"
     );
@@ -271,12 +271,12 @@ fn extra_columns_to_with_unpivot_is_refused() {
     let output = run(&[
         "--extra-columns-to",
         "Remark 3",
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
     ]);
 
-    assert_usage_error(&output, "--unpivot");
+    assert_usage_error(&output, "--unpivot-chemistry");
 }
 
 /// The field is optional: `--extra-columns-to` alone gets past the arguments and stops at the
@@ -441,7 +441,7 @@ fn index_with_unpivot_is_refused() {
     let output = run(&[
         "--index",
         "Master data index.xlsx",
-        "--unpivot",
+        "--unpivot-chemistry",
         "--headers-column",
         "Sample Tag",
     ]);
