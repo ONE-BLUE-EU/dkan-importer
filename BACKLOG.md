@@ -81,9 +81,9 @@ Done 2026-12-09: the workbook no longer contains `Ã`, `Â`, `Î` or `�` (chec
   code cited outside DKAN may point to another sample after the template is corrected. **Not
   asked of the PO** (user, 2026-12-12): all is work in progress and no outside references are
   expected yet; revisit once imports settle and codes start being cited.
-- [ ] **Add `source_sample_code` to the live Samples data dictionary** (title "Source Sample Code",
+- [x] **Add `source_sample_code` to the live Samples data dictionary** (title "Source Sample Code",
   after `sample_code`) before importing a Sample sheet with `--index` on the live site. Done on
-  the local site.
+  the local site. Live has it (seen in the prod DB, 2026-12-19).
 - **The sub-matrix goes into a new `sub_matrix` field** in the DKAN data dictionary, so the front
   end can filter on it. Taken from the `submatrix` column of Matrix mapping. The same dictionary
   change updates the allowed Matrix values to the new ones (Seawater, Sediment, Sea ice, Biota, Snow).
@@ -336,6 +336,39 @@ the same numbering. **Answered 2026-12-10**; each answer is under its question.
   **Answer (PO):** each row gets its own number, especially when its Lat/Lon, Date of sampling
   and station are unique. (Aegean has 4 groups of blank-code rows that share all of those, e.g.
   6 rows at OB1, bottom seawater, 2025-01-08 09:54:32, rows from 144. Own number each, as he says.)
+
+### Biota: template fixes (2026-12-19)
+
+The PO's "[ONE-BLUE] More data" email (2026-12-16) brings Biota in scope: import the Sample and Biota
+parameters sheets of three files (index rows 16–18): `Sample_Collection_BIOTA.xlsx`,
+`[NEW] DCT_BIOTA_Project_ONEBLUE_IRSA_UNIMI_BIRD_2024.xlsx` and the new
+`DCT_Megafauna_BIOTA_Project_ONEBLUE_IRSA_dec26.xlsx`. Matrix code `BIO`.
+
+The allowed values of the Biota parameters dictionary (Taxa group, Sex, Age class) are the
+templates' own Dictionary sheet. Rule (user): fix what we can ourselves, locally; the user copies the
+edits to the remote files. Done locally (backups in `data/backup-2026-12-19/`), 908 cells, listed
+cell by cell in `data/work/biota-edits-2026-12-19.csv` (made by `data/work/biota_edits.py`, applied
+by `data/work/setcells.py`, grouped for the remote in `data/work/biota-remote-edits-2026-12-19.md`):
+- Taxa group spellings → the allowed values (`Cephalopods`/`chefalopoda` → Cephalopod, `Mammal` →
+  Marine Mammal, `Reptile` → Sea Turtle, lowercase → capitalised). `Birds` → `Bird`, and `Bird` added
+  to the dictionary's allowed values (`data/work/add-bird-taxa.sh <base-url>`) — [ ] local, [ ] live.
+- Sex `Female`/`Male` → `F`/`M`; Age class `Neonate`/`Young` → `Juvenile`; `N/A`, `nd`, `-` → blank.
+- Ranges in number fields (`12.0-12.5`, `>40`, Excel dates that were `5-7`) blanked and kept in
+  Notes; pooled `mean (range)` keeps the mean, the range goes to Notes. `Sample_Collection_BIOTA`
+  rows 78–81 `20-41`…`20-44` read as an Excel drag-fill of `20-40`.
+- Megafauna lengths/weights moved to Body length (cm) / Body weight (kg), as the Dictionary sheet says.
+- `Sample_Collection_BIOTA` rows 108–109: "Loggerhead sea turtle" → Common bottlenose dolphin
+  (Sample description "Dolphin muscle", GBIF columns and code suffix `Tt` all say dolphin).
+  Turtle GBIF columns shifted (Class `Testudines`) fixed; Megafauna row 53 had a dolphin's GBIF columns.
+- Megafauna: headers `Average length (cm)` / `Average individual wet weight (g)` → the dictionary's
+  Total length / Individual wet weight; `Fork wet weight (g)` (empty) dropped; Sample Latitude/
+  Longitude placeholder text ("add value representative of the station label", 33 rows) blanked.
+
+**Still blocking the Biota Sample import (PO):** biota stations have no campaign (B2), the
+station IDs differ between Stations and Station mapping (B1), `Sample_Collection_BIOTA` labels
+stations by place (`Peniche` = 5 stations), the Megafauna file is not in Stations/Station mapping,
+and the templates' "Candidate campaign" column (BJ) contradicts the geography (Peniche, Cadiz →
+ION25; Saronikos gulf → TYR25; some `TYR25; ESP25`; empty in Megafauna). No Biota dataset exists.
 
 ### Deferred: Biota
 
