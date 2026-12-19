@@ -58,7 +58,8 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--values-column`** (with `--unpivot-chemistry` only) - The data dictionary field that receives each sample cell's value (defaults to "Concentration")
 - **`--values-markers`** (with `--unpivot-chemistry` only) - The text a sample cell may hold instead of a number when the values column is a text field (defaults to `<LOD` `<LOQ` `<MLOD` `<MLOQ` `X`). See [Markers instead of numbers](#markers-instead-of-numbers)
 - **`--marker-limits`** (with `--unpivot-chemistry` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
-- **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot-chemistry`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
+- **`--unpivot-bioassay`** (optional) - Unpivot a sheet of bioassay results: one row per result and Sample Tag. See [Unpivoting bioassay results](#unpivoting-bioassay-results)
+- **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot-chemistry` or `--unpivot-bioassay`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
 - **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised and gives them their new Sample code. Only one `--sheet-name`. See [Master data index](#master-data-index)
 - **`--check`** and **`--dictionary-file PATH`** (optional, together) - Validate against the data dictionary in a file and save the CSV file, without DKAN: nothing is logged in to or uploaded, and `--base-url`, `--data-dictionary-id`, `--username`, `--password` and `--dataset-id` are refused. See [Checking without DKAN](#checking-without-dkan)
 - **`--campaign CODE`** (optional, with `--index`) - Import only the rows of this campaign, such as `ARC23`. Needed for a sheet holding the rows of several campaigns (the Arctic one), as each campaign has a dataset of its own. See [Master data index](#master-data-index)
@@ -179,6 +180,31 @@ Each result's "Detection characterisation" is worked out from its row's "Concent
   ```
 
   The questions are: a number taken as quantified in a row without a limit of quantification (imported), a number in a Peak Area row, `X` in a concentration row (X is a Peak Area result), an items result that is not a whole number of 0 or more, other units (such as ug/kg), any other result without units or with a marker that has no characterisation. "detected, not quantified" is also asked about, as the template's dropdown list has "detected semiquantitatively" instead.
+
+### Unpivoting bioassay results
+
+A Bioassays sheet has one row per bioassay determinand (NOEC, EC20, EC50, ...) and one column per group of samples tested together, headed by their Sample Tags. `--unpivot-bioassay` gives one row per result and tag:
+
+```bash
+dkan-importer ... --sheet-name "Bioassays" --unpivot-bioassay
+```
+
+```text
+Main determinand | OBA-ST02-S-ECOTOX-A, B
+EC50             | ≥242.4
+
+becomes
+
+Main determinand | Sample Tag          | Result value | Source Sample Code
+EC50             | OBA-ST02-S-ECOTOX-A | ≥242.4       | ICM_..._ECOTOX-A
+EC50             | OBA-ST02-S-ECOTOX-B | ≥242.4       | ICM_..._ECOTOX-B
+```
+
+- A column whose header is a data dictionary field is copied to every row, wherever it is in the sheet.
+- Every other column with data must be headed by Sample Tags: one tag, or a tag followed by the last part of the others (`OBA-ST02-S-ECOTOX-A, B, C, D` is four tags ending in A, B, C and D). Every tag must be in the `Sample Tag` column of the Sample sheet of the same file, and in one column only. Otherwise the run stops, listing the columns to correct. An empty column that is neither, such as the template's `Effect equivalent EQ-ng/L Sample Code1`, is ignored and named in the run log.
+- The fields are found by name: each tag goes to `sample_tag`, each result to `result_value`, and the tag's `Sample Code` in the Sample sheet to `source_sample_code`. The data dictionary must have the first two; without `source_sample_code` the codes are left out, and the run log says so.
+- A result is a number, or a number after `≥`, `≤`, `>` or `<`, uploaded as text (`≥242.4`, spaces after the sign removed). `NA` and `-` mean no result: no row, and each is listed in the run log. Anything else stops the run, listing its cells. A blank cell gives no row.
+- Not with `--unpivot-chemistry`, `--extra-columns-to` or `--index`.
 
 ### Keeping extra columns
 

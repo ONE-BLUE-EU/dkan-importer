@@ -7,6 +7,7 @@ use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::{DataDictionary, dictionary_url};
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::{self, Result};
+use excel_core::bioassay::{BioassayUnpivot, RESULT_VALUE_FIELD_NAME};
 use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
 use excel_core::sample_code::{
     CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
@@ -67,7 +68,8 @@ pub struct Import {
     pub mode: Mode,
     /// The name the CSV is saved, and uploaded, as; see [`crate::utils::RunFiles`]
     pub csv_file_name: String,
-    pub unpivot: Option<Unpivot>,
+    /// How a wide sheet becomes one row per result, when it is one
+    pub unpivot: Option<Unpivoting>,
     /// The field the sheet's extra columns move into; see
     /// [`ExcelValidatorBuilder::extra_columns_to`]
     pub extra_columns_to: Option<String>,
@@ -76,6 +78,17 @@ pub struct Import {
     /// The campaign whose rows are imported, with the index; see
     /// [`excel_core::master_index::StationsAssigned::keep_campaign`]
     pub campaign: Option<String>,
+}
+
+/// How a wide sheet becomes one row per result
+#[derive(Debug, Clone)]
+pub enum Unpivoting {
+    /// Analytical results: one column per sample; see [`Unpivot`]
+    Chemistry(Unpivot),
+    /// Bioassay results: one column per group of samples, each tag going to the field named
+    /// `sample_tag`, each result to `result_value`, and each tag's code in the Sample sheet to
+    /// `source_sample_code`, when the data dictionary has it; see [`BioassayUnpivot`]
+    Bioassay,
 }
 
 /// What a run does with the rows it validates
@@ -434,7 +447,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     let normalise = match index {
         None => None,
         Some(index) => {
-            let titles = |name| field_title(&title_to_name_mapping, name);
+            let titles = |name| field_title(&title_to_name_mapping, name, BY_INDEX);
             let (sub_matrix, station) = (
                 titles(SUB_MATRIX_FIELD_NAME)?,
                 titles(STATION_ID_FIELD_NAME)?,
@@ -455,6 +468,19 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
     };
 
+    // Also before reading the sheets: the fields a bioassay sheet is unpivoted into
+    let bioassay = match &import.unpivot {
+        Some(Unpivoting::Bioassay) => {
+            let titles = |name| field_title(&title_to_name_mapping, name, BY_BIOASSAY);
+            Some(BioassayUnpivot {
+                headers_column: titles(SAMPLE_TAG_FIELD_NAME)?,
+                values_column: titles(RESULT_VALUE_FIELD_NAME)?,
+                source_code_column: titles(SOURCE_SAMPLE_CODE_FIELD_NAME).ok(),
+            })
+        }
+        None | Some(Unpivoting::Chemistry(_)) => None,
+    };
+
     let merged = import.sheet_names.merged();
     let mut sheets = Vec::new();
     for sheet_name in import.sheet_names.iter() {
@@ -463,9 +489,14 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
         let mut builder =
             ExcelValidatorBuilder::new(workbook.clone(), sheet_name, json_schema.clone());
-        if let Some(unpivot) = &import.unpivot {
-            builder = builder.unpivot(unpivot.clone());
-        }
+        builder = match &import.unpivot {
+            None => builder,
+            Some(Unpivoting::Chemistry(unpivot)) => builder.unpivot(unpivot.clone()),
+            Some(Unpivoting::Bioassay) => match &bioassay {
+                Some(bioassay) => builder.unpivot_bioassay(bioassay.clone()),
+                None => builder,
+            },
+        };
         if let Some(field) = &import.extra_columns_to {
             builder = builder.extra_columns_to(field);
         }
@@ -592,11 +623,16 @@ struct Normalise {
     source_sample_code: String,
 }
 
+/// What fills in the fields [`field_title`] looks for, to say why each is needed
+const BY_INDEX: &str = "with the Master data index";
+const BY_BIOASSAY: &str = "from the bioassay results with --unpivot-bioassay";
+
 /// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused
-/// when the dictionary has none, as the index fills it in
+/// when the dictionary has none, as the importer fills it in `by` some means
 fn field_title(
     title_to_name_mapping: &HashMap<String, String>,
     name: &str,
+    by: &str,
 ) -> Result<String, String> {
     title_to_name_mapping
         .iter()
@@ -604,7 +640,7 @@ fn field_title(
         .map(|(title, _)| title.clone())
         .ok_or_else(|| {
             format!(
-                "The data dictionary has no field named \"{name}\", which the importer fills in with the Master data index. Add it to the data dictionary and try again."
+                "The data dictionary has no field named \"{name}\", which the importer fills in {by}. Add it to the data dictionary and try again."
             )
         })
 }

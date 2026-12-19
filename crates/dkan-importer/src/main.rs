@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser};
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Environment, Import, Mode, SheetNames, Upload, run},
+    import::{Environment, Import, Mode, SheetNames, Unpivoting, Upload, run},
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -124,6 +124,42 @@ struct Args {
     )]
     unpivot_chemistry: bool,
 
+    /// Unpivot a sheet of bioassay results: one row per result and Sample Tag.
+    ///
+    /// Columns whose headers are data dictionary fields are copied to every
+    /// row. Every other column with data must be headed by the Sample Tags of
+    /// its samples, all in the Sample sheet of the same file: one tag, or a
+    /// tag followed by the last part of the others, as in
+    /// "OBA-ST02-S-ECOTOX-A, B, C, D" for four tags ending in A, B, C and D.
+    /// Each result gives one row per tag: the tag goes to the field named
+    /// sample_tag, the result to result_value, and the tag's Sample Code in
+    /// the Sample sheet to source_sample_code, when the data dictionary has
+    /// it. An empty column that is neither is ignored, and named in the run
+    /// log.
+    ///
+    /// A result is a number, or a number after ≥, ≤, > or <, uploaded as
+    /// text (≥242.4). NA and - mean no result, giving no row; they are listed
+    /// in the run log. Anything else stops the run, listing its cells.
+    ///
+    /// Example:
+    ///   dkan-importer ... --sheet-name "Bioassays" --unpivot-bioassay
+    ///
+    ///   Main determinand | OBA-ST02-S-ECOTOX-A, B
+    ///   EC50             | ≥242.4
+    ///
+    ///   becomes
+    ///
+    ///   Main determinand | Sample Tag          | Result value
+    ///   EC50             | OBA-ST02-S-ECOTOX-A | ≥242.4
+    ///   EC50             | OBA-ST02-S-ECOTOX-B | ≥242.4
+    #[arg(
+        long,
+        conflicts_with_all = ["unpivot_chemistry", "headers_column", "values_column", "values_markers", "marker_limits"],
+        help_heading = "Unpivot",
+        verbatim_doc_comment
+    )]
+    unpivot_bioassay: bool,
+
     /// The data dictionary field that receives each sample column's header.
     /// Only with --unpivot-chemistry.
     #[arg(
@@ -217,7 +253,7 @@ struct Args {
     /// data in those columns, FIELD gets a JSON object of their non-blank cells,
     /// keyed by header in sheet order. Text already in FIELD is kept in the
     /// object under FIELD's own header, first. Rows without such data keep FIELD
-    /// as it is. Not with --unpivot-chemistry.
+    /// as it is. Not with --unpivot-chemistry or --unpivot-bioassay.
     ///
     /// Example:
     ///   dkan-importer ... --sheet-name "Sample" --extra-columns-to "Remark 3"
@@ -236,13 +272,13 @@ struct Args {
         value_name = "FIELD",
         num_args = 0..=1,
         default_missing_value = "Remark 1",
-        conflicts_with = "unpivot_chemistry",
+        conflicts_with_all = ["unpivot_chemistry", "unpivot_bioassay"],
         verbatim_doc_comment
     )]
     extra_columns_to: Option<String>,
 
     /// The Master data index workbook (.xlsx), which says how Sample rows are normalised.
-    /// Not with --unpivot-chemistry.
+    /// Not with --unpivot-chemistry or --unpivot-bioassay.
     ///
     /// It is read and checked before asking for the password: a missing sheet or column
     /// (Matrix mapping, Stations, Station mapping), or a cell its rows cannot be read
@@ -268,7 +304,7 @@ struct Args {
     #[arg(
         long,
         value_name = "PATH",
-        conflicts_with = "unpivot_chemistry",
+        conflicts_with_all = ["unpivot_chemistry", "unpivot_bioassay"],
         verbatim_doc_comment
     )]
     index: Option<String>,
@@ -337,18 +373,18 @@ fn main() -> ExitCode {
         &sheet_names,
     );
     let unpivot = match (arguments.unpivot_chemistry, arguments.headers_column) {
-        (true, Some(headers_column)) => Some(Unpivot {
+        (true, Some(headers_column)) => Some(Unpivoting::Chemistry(Unpivot {
             headers_column,
             values_column: arguments.values_column,
             values_markers: arguments.values_markers,
             marker_limits: arguments.marker_limits,
-        }),
+        })),
         // clap makes --unpivot-chemistry require --headers-column
         (true, None) => {
             eprintln!("❌ --unpivot-chemistry requires --headers-column");
             return ExitCode::FAILURE;
         }
-        (false, _) => None,
+        (false, _) => arguments.unpivot_bioassay.then_some(Unpivoting::Bioassay),
     };
     let import = Import {
         excel_file: arguments.excel_file,

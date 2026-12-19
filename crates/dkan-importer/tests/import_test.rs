@@ -2,7 +2,7 @@
 
 use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
 use dkan_importer::import::{
-    Environment, Import, Mode, SheetNames, Upload, VALIDATION_REPORT_TITLE, run,
+    Environment, Import, Mode, SheetNames, Unpivoting, Upload, VALIDATION_REPORT_TITLE, run,
 };
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
@@ -614,7 +614,7 @@ fn an_ng_ml_row_without_its_ng_l_row_is_logged_and_uploaded_in_ng_ml() {
     let mut dkan = dkan(None, None);
     dkan.dictionary = analytical_dictionary();
     let mut import = import();
-    import.unpivot = Some(unpivot());
+    import.unpivot = Some(Unpivoting::Chemistry(unpivot()));
 
     let outcome = run_import(&import, environment(sheet, dkan));
 
@@ -819,7 +819,7 @@ fn the_questions_are_printed_and_logged_numbered() {
     let mut dkan = dkan(None, None);
     dkan.dictionary = analytical_dictionary();
     let mut import = import();
-    import.unpivot = Some(unpivot());
+    import.unpivot = Some(Unpivoting::Chemistry(unpivot()));
 
     let outcome = run_import(&import, environment(sheet, dkan));
 

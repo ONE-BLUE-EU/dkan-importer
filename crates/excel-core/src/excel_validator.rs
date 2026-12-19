@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use thiserror::Error;
 
+use crate::bioassay::BioassayUnpivot;
 use crate::utils::normalize_string;
+
+mod bioassay_rows;
 
 /// Written in place of an empty Number cell in the exported CSV.
 ///
@@ -132,6 +135,9 @@ pub enum ChangeKind {
 pub enum SkipReason {
     /// No sample was taken: the cell is [`NO_SAMPLE`], or [`NO_SAMPLE_ALIAS`] treated as it
     NoSample,
+    /// The bioassay gave no result for the samples: the cell is one of
+    /// [`crate::bioassay::NO_RESULT`]
+    NoResult,
     /// Not clear yet how to import it: the question to ask, and why this cell gives no row
     Open { question: Question, reason: String },
 }
@@ -156,6 +162,10 @@ impl Change {
                         "Not imported, because it is taken as {NO_SAMPLE}: no sample was taken"
                     ),
                 },
+                None,
+            ),
+            ChangeKind::Skipped(SkipReason::NoResult) => (
+                "Not imported, because the bioassay gave no result for these samples".to_string(),
                 None,
             ),
             ChangeKind::Skipped(SkipReason::Open { question, reason }) => {
@@ -919,6 +929,7 @@ pub struct ExcelValidatorBuilder {
     sheet_name: String,
     schema: Value,
     unpivot: Option<Unpivot>,
+    bioassay: Option<BioassayUnpivot>,
     extra_columns_to: Option<String>,
 }
 
@@ -1179,8 +1190,15 @@ impl ExcelValidatorBuilder {
             sheet_name: sheet_name.to_string(),
             schema,
             unpivot: None,
+            bioassay: None,
             extra_columns_to: None,
         }
+    }
+
+    /// Unpivot a bioassay results sheet while reading it; see [`BioassayUnpivot`].
+    pub fn unpivot_bioassay(mut self, bioassay: BioassayUnpivot) -> Self {
+        self.bioassay = Some(bioassay);
+        self
     }
 
     /// Unpivot the sheet while reading it; see [`Unpivot`].
@@ -1206,9 +1224,14 @@ impl ExcelValidatorBuilder {
     /// making subsequent validation and export operations more efficient.
     pub fn build(self) -> Result<ExcelValidator> {
         // An unpivoted sheet has no extra columns: every column after the fields is a sample
-        if self.unpivot.is_some() && self.extra_columns_to.is_some() {
+        if (self.unpivot.is_some() || self.bioassay.is_some()) && self.extra_columns_to.is_some() {
             return Err(anyhow::anyhow!(
                 "Unpivot the sheet or move its extra columns, not both."
+            ));
+        }
+        if self.unpivot.is_some() && self.bioassay.is_some() {
+            return Err(anyhow::anyhow!(
+                "Unpivot the sheet for chemistry or for bioassays, not both."
             ));
         }
 
@@ -1239,11 +1262,14 @@ impl ExcelValidatorBuilder {
         };
 
         // Process Excel rows once during build
-        let sheet = temp_validator.process_excel_rows(
-            &self.workbook,
-            self.unpivot.as_ref(),
-            self.extra_columns_to.as_deref(),
-        )?;
+        let sheet = match &self.bioassay {
+            Some(bioassay) => temp_validator.process_bioassay_rows(&self.workbook, bioassay)?,
+            None => temp_validator.process_excel_rows(
+                &self.workbook,
+                self.unpivot.as_ref(),
+                self.extra_columns_to.as_deref(),
+            )?,
+        };
 
         Ok(ExcelValidator {
             sheet_name: self.sheet_name,

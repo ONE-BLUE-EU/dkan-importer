@@ -7,6 +7,7 @@ pub use reqwest;
 pub use serde;
 pub use serde_json;
 
+pub mod bioassay;
 mod excel_validator;
 pub mod master_index;
 pub mod sample_code;
