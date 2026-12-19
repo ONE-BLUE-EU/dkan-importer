@@ -337,6 +337,13 @@ the same numbering. **Answered 2026-12-10**; each answer is under its question.
   and station are unique. (Aegean has 4 groups of blank-code rows that share all of those, e.g.
   6 rows at OB1, bottom seawater, 2025-01-08 09:54:32, rows from 144. Own number each, as he says.)
 
+### Bioassays: Vibrio fischeri results (2026-12-19)
+Imported on https://localhost with `--unpivot-bioassay`: Spanish Coast 168 rows, Iberian 132 rows, every row matched to its sample by Sample Tag + source_sample_code.
+- [ ] Live: run `data/work/update-bioassays-dictionary.sh https://<live>` (7 titles set to the template headers, `source_sample_code` added), then the same two imports.
+- [ ] Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D).
+- [ ] `--check` file names carry only sheet and second: two checks in the same second overwrite each other's CSV. Add the Excel file's name.
+- [ ] Two titles copy template typos ("differring", "Cathegorial"): fix in the templates and titles together, or keep.
+
 ### Biota: template fixes (2026-12-19)
 
 The PO's "[ONE-BLUE] More data" email (2026-12-16) brings Biota in scope: import the Sample and Biota
