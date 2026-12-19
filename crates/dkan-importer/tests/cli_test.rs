@@ -448,3 +448,105 @@ fn index_with_unpivot_is_refused() {
 
     assert_usage_error(&output, "--index");
 }
+
+// ---------- --check ----------
+
+/// Run dkan-importer with `--check`, the Excel file at `excel` and `extra`, in `dir`: no base URL,
+/// user, password or dataset
+fn check_in(dir: &Path, excel: &[u8], extra: &[&str]) -> Output {
+    std::fs::write(dir.join("samples.xlsx"), excel).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_dkan-importer"))
+        .current_dir(dir)
+        .args(["--check", "--excel-file", "samples.xlsx"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn check_without_a_dictionary_file_is_refused() {
+    let dir = new_run_dir("check-no-dictionary");
+
+    let output = check_in(&dir, b"", &[]);
+
+    assert_usage_error(&output, "--dictionary-file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dictionary_file_without_check_is_refused() {
+    let output = run(&["--dictionary-file", "samples.json"]);
+
+    assert_usage_error(&output, "--check");
+}
+
+/// A check uploads nothing, so it takes nothing an upload needs
+#[test]
+fn check_with_an_upload_argument_is_refused() {
+    let upload_arguments = [
+        ["--base-url", "https://dkan.example"],
+        ["--data-dictionary-id", "some-id"],
+        ["--username", "user"],
+        ["--password", PASSWORD],
+        ["--dataset-id", "some-dataset"],
+    ];
+    for [flag, value] in upload_arguments {
+        let dir = new_run_dir("check-upload-argument");
+
+        let output = check_in(&dir, b"", &["--dictionary-file", "d.json", flag, value]);
+
+        assert_usage_error(&output, flag);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Without --check, every argument an upload needs is required
+#[test]
+fn an_upload_without_its_base_url_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dkan-importer"))
+        .args(["--excel-file", "x.xlsx", "--data-dictionary-id", "some-id"])
+        .args(["--username", "user", "--dataset-id", "some-dataset"])
+        .output()
+        .unwrap();
+
+    assert_usage_error(&output, "--base-url");
+}
+
+/// The whole check runs offline: the data dictionary comes from a file, and nothing is uploaded
+#[test]
+fn a_check_validates_with_the_dictionary_file_and_saves_the_csv_offline() {
+    use excel_core::test_utils::Cell::{Number, Text};
+    let dir = new_run_dir("check-offline");
+    let dictionary = r#"{"identifier": "dd-1", "data": {"title": "Samples", "fields": [
+        {"name": "sample_id", "title": "Sample ID", "type": "string"},
+        {"name": "depth", "title": "Depth", "type": "number"}]}}"#;
+    std::fs::write(dir.join("samples.json"), dictionary).unwrap();
+    let excel = excel_core::test_utils::test_workbook(&[
+        vec![Text("Sample ID"), Text("Depth")],
+        vec![Text("S1"), Number(1.5)],
+    ]);
+
+    let output = check_in(&dir, &excel, &["--dictionary-file", "samples.json"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let log = std::fs::read_to_string(the_run_log_in(&dir)).unwrap();
+    let name = the_run_log_in(&dir)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    assert!(name.starts_with("sheet1_check_"), "{name}");
+    let csv_path = dir.join(name.replace(".run.txt", ".csv"));
+    let csv = std::fs::read_to_string(&csv_path).unwrap();
+    assert_eq!(csv, "sample_id,depth\nS1,1.5\n");
+    assert!(log.contains("Dictionary file: samples.json\n"), "{log}");
+    let closing =
+        "✅ CSV file saved: ".to_string() + &csv_path.file_name().unwrap().to_string_lossy();
+    assert!(log.contains(&closing), "{log}");
+    assert!(
+        log.ends_with("ℹ️  Nothing uploaded: --check validates and saves the CSV file only\n"),
+        "{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

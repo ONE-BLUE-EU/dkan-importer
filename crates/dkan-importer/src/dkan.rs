@@ -2,7 +2,7 @@
 //! [`HttpDkan::send`], the only code here doing I/O, and reads the response with a pure function.
 //! So everything but the sending is tested without a network.
 
-use crate::model::DataDictionary;
+use crate::model::{DataDictionary, dictionary_url};
 use excel_core::anyhow::{self, Context, Result};
 use excel_core::reqwest::blocking::multipart::{Form, Part};
 use excel_core::reqwest::blocking::{Client, Request, RequestBuilder};
@@ -266,10 +266,10 @@ impl Dkan for HttpDkan {
         let request = self.dictionaries_request()?;
         let url = request.url().to_string();
         let response = self.send(request)?;
-        let dictionary =
-            DataDictionary::from_items(&self.base_url, id, dictionaries(&url, &response)?)?;
-        let response = self.send(self.client.get(&dictionary.url).build()?)?;
-        dictionary_found(id, &dictionary.url, &response)?;
+        let dictionary = DataDictionary::from_items(id, dictionaries(&url, &response)?)?;
+        let item_url = dictionary_url(&self.base_url, id);
+        let response = self.send(self.client.get(&item_url).build()?)?;
+        dictionary_found(id, &item_url, &response)?;
         Ok(dictionary)
     }
 

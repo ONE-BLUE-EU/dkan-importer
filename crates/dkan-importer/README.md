@@ -60,7 +60,19 @@ cargo run -- --base-url https://dkan.example.com --excel-file ./data/sample-data
 - **`--marker-limits`** (with `--unpivot-chemistry` only) - The markers that may be followed by their limit, as `MARKER=FIELD` (defaults to `"<LOD=Limit of detection"` `"<LOQ=Limit of quantification"` `"<MLOD=Limit of detection"` `"<MLOQ=Limit of quantification"`). See [A marker followed by its limit](#a-marker-followed-by-its-limit)
 - **`--extra-columns-to [FIELD]`** (optional, not with `--unpivot-chemistry`) - Move the columns that are not data dictionary fields into FIELD as JSON instead of refusing them (FIELD defaults to "Remark 1"). See [Keeping extra columns](#keeping-extra-columns)
 - **`--index PATH`** (optional) - The Master data index workbook, which says how Sample rows are normalised and gives them their new Sample code. Only one `--sheet-name`. See [Master data index](#master-data-index)
+- **`--check`** and **`--dictionary-file PATH`** (optional, together) - Validate against the data dictionary in a file and save the CSV file, without DKAN: nothing is logged in to or uploaded, and `--base-url`, `--data-dictionary-id`, `--username`, `--password` and `--dataset-id` are refused. See [Checking without DKAN](#checking-without-dkan)
 - **`--campaign CODE`** (optional, with `--index`) - Import only the rows of this campaign, such as `ARC23`. Needed for a sheet holding the rows of several campaigns (the Arctic one), as each campaign has a dataset of its own. See [Master data index](#master-data-index)
+
+### Checking without DKAN
+
+`--check` validates a sheet before its data dictionary or dataset is in DKAN, or before a change to the data dictionary is made there. The data dictionary comes from a file holding one item of DKAN's data dictionaries, as the metastore serves it:
+
+```bash
+curl -o bioassays.json https://localhost/api/1/metastore/schemas/data-dictionary/items/<UUID>
+dkan-importer --check --dictionary-file bioassays.json --excel-file data.xlsx --sheet-name Bioassays
+```
+
+The run is an import up to the upload: the rows are read (and unpivoted or normalised, with the options for that), validated, and saved as the CSV file beside the run log, with the error log for the rows refused. The run files are named with `check` in place of the dataset ID. The run log names the dictionary file instead of the dataset, and ends with `ℹ️  Nothing uploaded: --check validates and saves the CSV file only`. An upload always validates with DKAN's own data dictionary, so `--dictionary-file` is only read with `--check`.
 
 ### Unpivoting a wide sheet
 

@@ -1,11 +1,12 @@
 //! The import itself: read the Excel file, validate it against DKAN's data dictionary, and upload
-//! it as a distribution of a dataset. Everything outside the importer, DKAN included, is reached
+//! it as a distribution of a dataset; or, with [`Mode::Check`], validate it against a data
+//! dictionary file and only save the CSV file. Everything outside the importer, DKAN included, is reached
 //! through [`Environment`], so tests run whole imports against fakes.
 
 use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
-use crate::model::DataDictionary;
+use crate::model::{DataDictionary, dictionary_url};
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
-use excel_core::anyhow::Result;
+use excel_core::anyhow::{self, Result};
 use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
 use excel_core::sample_code::{
     CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
@@ -63,12 +64,8 @@ pub struct Import {
     /// The path of the Excel file, as given
     pub excel_file: String,
     pub sheet_names: SheetNames,
-    pub data_dictionary_id: String,
-    pub dataset_id: String,
-    /// The DKAN base URL, as given: refused unless https, before anything else is done
-    pub base_url: String,
-    pub username: String,
-    /// The name the CSV is uploaded as; see [`crate::utils::RunFiles`]
+    pub mode: Mode,
+    /// The name the CSV is saved, and uploaded, as; see [`crate::utils::RunFiles`]
     pub csv_file_name: String,
     pub unpivot: Option<Unpivot>,
     /// The field the sheet's extra columns move into; see
@@ -81,12 +78,36 @@ pub struct Import {
     pub campaign: Option<String>,
 }
 
+/// What a run does with the rows it validates
+#[derive(Debug, Clone)]
+pub enum Mode {
+    /// Validate against DKAN's data dictionary and add the CSV file to a dataset
+    Upload(Upload),
+    /// Validate against the data dictionary in a file and save the CSV file. Nothing is logged in
+    /// to or uploaded, so a sheet can be checked before its data dictionary or dataset is in DKAN.
+    Check {
+        /// The path of the data dictionary file, as given; see [`DataDictionary::from_item`]
+        dictionary_file: String,
+    },
+}
+
+/// Where an upload goes, and the data dictionary DKAN validates it with
+#[derive(Debug, Clone)]
+pub struct Upload {
+    /// The DKAN base URL, as given: refused unless https, before anything else is done
+    pub base_url: String,
+    pub username: String,
+    pub dataset_id: String,
+    pub data_dictionary_id: String,
+}
+
 /// Everything an import reads or writes outside the importer, apart from the run log
 pub trait Environment {
     type Dkan: Dkan;
 
-    /// The bytes of the Excel file at `path`: the file imported, or the Master data index
-    fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>>;
+    /// The bytes of the file at `path`: the Excel file imported, the Master data index, or the
+    /// data dictionary file
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>>;
 
     /// DKAN at `base_url`, logged in as `username`: asking for the password, unless it was given
     fn connect(&mut self, base_url: HttpsUrl, username: &str) -> Result<Self::Dkan>;
@@ -100,6 +121,10 @@ pub trait Environment {
 
 /// In place of a name the run stopped before reaching DKAN for
 const DKAN_NOT_REACHED: &str = "the run stopped before reaching DKAN";
+/// In place of the data dictionary's name, when checking stopped before reading its file
+const FILE_NOT_REACHED: &str = "the run stopped before reading the data dictionary file";
+/// The last line of a check, whatever became of the CSV file
+const CHECK_ONLY: &str = "ℹ️  Nothing uploaded: --check validates and saves the CSV file only";
 
 /// A name read from DKAN for the top of the run log
 enum Name {
@@ -130,7 +155,8 @@ fn file_name(path: &str) -> &str {
 }
 
 /// The top of the run log: the file and each sheet, then the dataset and the data dictionary,
-/// each with its name, then two blank lines
+/// each with its name (when checking, the data dictionary file instead, and no dataset), then two
+/// blank lines
 fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<String> {
     let mut lines = vec![format!("Excel file: {}", file_name(&import.excel_file))];
     lines.extend(
@@ -142,35 +168,94 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
     if let Some(index_file) = &import.index_file {
         lines.push(format!("Master data index: {}", file_name(index_file)));
     }
-    lines.extend([
-        format!("Dataset Name: {dataset_name}"),
-        format!("Dataset ID: {}", import.dataset_id),
-        format!("Dictionary Name: {dictionary_name}"),
-        format!("Dictionary ID: {}", import.data_dictionary_id),
-        String::new(),
-        String::new(),
-    ]);
+    match &import.mode {
+        Mode::Upload(upload) => lines.extend([
+            format!("Dataset Name: {dataset_name}"),
+            format!("Dataset ID: {}", upload.dataset_id),
+            format!("Dictionary Name: {dictionary_name}"),
+            format!("Dictionary ID: {}", upload.data_dictionary_id),
+        ]),
+        Mode::Check { dictionary_file } => lines.extend([
+            format!("Dictionary file: {}", file_name(dictionary_file)),
+            format!("Dictionary Name: {dictionary_name}"),
+        ]),
+    }
+    lines.extend([String::new(), String::new()]);
     lines
 }
 
 /// The steps before the top of the run log can name the dataset and the data dictionary; they
 /// log nothing
-struct Reached<D> {
-    dkan: D,
+struct Reached<'a, D> {
+    destination: Destination<'a, D>,
     workbook: Vec<u8>,
     /// When given
     index: Option<MasterIndex>,
+    /// Only shown when uploading
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
     data_dictionary: Result<DataDictionary>,
 }
 
-fn reach_dkan<E: Environment>(
+/// Where the CSV file goes once saved
+enum Destination<'a, D> {
+    /// To DKAN, logged in, as a distribution of the dataset of `upload`
+    Dataset {
+        dkan: D,
+        base_url: HttpsUrl,
+        upload: &'a Upload,
+    },
+    /// Nowhere: the run only checks
+    Checked,
+}
+
+fn reach<'a, E: Environment>(
+    import: &'a Import,
+    environment: &mut E,
+) -> std::result::Result<Reached<'a, E::Dkan>, Box<dyn std::error::Error>> {
+    let (upload, base_url) = match &import.mode {
+        Mode::Check { dictionary_file } => {
+            let (workbook, index) = read_inputs(import, environment)?;
+            return Ok(Reached {
+                destination: Destination::Checked,
+                workbook,
+                index,
+                dataset_name: Name::NotRead("checking: no dataset".to_string()),
+                data_dictionary: read_dictionary_file(environment, dictionary_file),
+            });
+        }
+        // Before asking for anything: the login is sent with basic auth
+        Mode::Upload(upload) => (upload, upload.base_url.parse::<HttpsUrl>()?),
+    };
+    // Before asking for the password
+    let (workbook, index) = read_inputs(import, environment)?;
+    let dkan = environment.connect(base_url.clone(), &upload.username)?;
+    // A bad login must stop the run before anything is written
+    dkan.check_login()?;
+    // Only for the run log: a dataset that cannot be read stops the run when it is added to
+    let dataset_name = match dkan.dataset_title(&upload.dataset_id) {
+        Ok(title) => Name::Read(title),
+        Err(e) => Name::NotRead(e.to_string()),
+    };
+    let data_dictionary = dkan.data_dictionary(&upload.data_dictionary_id);
+    Ok(Reached {
+        destination: Destination::Dataset {
+            dkan,
+            base_url,
+            upload,
+        },
+        workbook,
+        index,
+        dataset_name,
+        data_dictionary,
+    })
+}
+
+/// The Excel file and the Master data index, when given: a wrong one stops the run
+fn read_inputs<E: Environment>(
     import: &Import,
     environment: &mut E,
-) -> std::result::Result<Reached<E::Dkan>, Box<dyn std::error::Error>> {
-    // Before asking for anything: the login is sent with basic auth
-    let base_url: HttpsUrl = import.base_url.parse()?;
+) -> std::result::Result<(Vec<u8>, Option<MasterIndex>), Box<dyn std::error::Error>> {
     // The Sample codes of one sheet are numbered together
     if import.index_file.is_some() && import.sheet_names.merged().is_some() {
         return Err(
@@ -179,37 +264,30 @@ fn reach_dkan<E: Environment>(
                 .into(),
         );
     }
-    // Before asking for the password
     let workbook = environment
-        .read_excel(&import.excel_file)
+        .read_file(&import.excel_file)
         .map_err(|e| format!("Cannot read the Excel file \"{}\": {e}", import.excel_file))?;
-    // Also before asking for the password: a wrong index stops the run
     let index = match &import.index_file {
         None => None,
         Some(path) => {
             let bytes = environment
-                .read_excel(path)
+                .read_file(path)
                 .map_err(|e| format!("Cannot read the Master data index \"{path}\": {e}"))?;
             Some(MasterIndex::parse(&bytes)?)
         }
     };
+    Ok((workbook, index))
+}
 
-    let dkan = environment.connect(base_url, &import.username)?;
-    // A bad login must stop the run before anything is written
-    dkan.check_login()?;
-    // Only for the run log: a dataset that cannot be read stops the run when it is added to
-    let dataset_name = match dkan.dataset_title(&import.dataset_id) {
-        Ok(title) => Name::Read(title),
-        Err(e) => Name::NotRead(e.to_string()),
-    };
-    let data_dictionary = dkan.data_dictionary(&import.data_dictionary_id);
-    Ok(Reached {
-        dkan,
-        workbook,
-        index,
-        dataset_name,
-        data_dictionary,
-    })
+/// The data dictionary in the file at `path`; see [`DataDictionary::from_item`]
+fn read_dictionary_file<E: Environment>(environment: &mut E, path: &str) -> Result<DataDictionary> {
+    let bytes = environment
+        .read_file(path)
+        .map_err(|e| anyhow::anyhow!("Cannot read the data dictionary file \"{path}\": {e}"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("The data dictionary file \"{path}\" is not UTF-8 text"))?;
+    DataDictionary::from_item(&text)
+        .map_err(|e| anyhow::anyhow!("The data dictionary file \"{path}\": {e}"))
 }
 
 /// How far an import got, for the last lines of the run
@@ -257,22 +335,24 @@ fn closing_lines(import: &Import, progress: &Progress) -> [String; 2] {
         | Progress::Uploaded { rows, .. }
         | Progress::Added { rows, .. } => format!("✅ CSV file saved: {name} ({rows} row(s))"),
     };
+    let dataset_id = match &import.mode {
+        Mode::Upload(upload) => &upload.dataset_id,
+        Mode::Check { .. } => return [csv, CHECK_ONLY.to_string()],
+    };
     let upload = match progress {
         Progress::NothingGenerated
         | Progress::CsvNotSaved { .. }
         | Progress::CsvGenerated { .. } => "❌ Nothing uploaded".to_string(),
-        Progress::Uploaded { file_url, .. } => format!(
-            "❌ Uploaded {name} to {file_url}, but not added to dataset {}",
-            import.dataset_id
-        ),
+        Progress::Uploaded { file_url, .. } => {
+            format!("❌ Uploaded {name} to {file_url}, but not added to dataset {dataset_id}")
+        }
         Progress::Added {
             dataset_title,
             replaced,
             ..
         } => {
             let added = format!(
-                "Uploaded {name} and added it to dataset \"{dataset_title}\" ({})",
-                import.dataset_id
+                "Uploaded {name} and added it to dataset \"{dataset_title}\" ({dataset_id})"
             );
             match replaced {
                 Replaced::Nothing => format!("✅ {added} as a new distribution"),
@@ -316,8 +396,13 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     log: &mut RunLog<L, O, R>,
     progress: &mut Progress,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let reached = reach_dkan(import, environment);
-    let not_reached = || Name::NotRead(DKAN_NOT_REACHED.to_string());
+    let reached = reach(import, environment);
+    let not_reached = || {
+        Name::NotRead(match import.mode {
+            Mode::Upload(_) => DKAN_NOT_REACHED.to_string(),
+            Mode::Check { .. } => FILE_NOT_REACHED.to_string(),
+        })
+    };
     let (dataset_name, dictionary_name) = match &reached {
         Ok(reached) => (
             &reached.dataset_name,
@@ -332,7 +417,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     log.notes(&top)?;
 
     let Reached {
-        dkan,
+        destination,
         workbook,
         index,
         data_dictionary,
@@ -456,17 +541,25 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         .map_err(|e| format!("Cannot save the CSV file \"{}\": {e}", import.csv_file_name))?;
     *progress = Progress::CsvGenerated { rows };
 
+    let Destination::Dataset {
+        dkan,
+        base_url,
+        upload,
+    } = destination
+    else {
+        return Ok(());
+    };
     let file_url = dkan.upload_csv(&import.csv_file_name, csv)?;
     *progress = Progress::Uploaded {
         rows,
         file_url: file_url.clone(),
     };
     let added = dkan.add_distribution(
-        &import.dataset_id,
+        &upload.dataset_id,
         NewDistribution {
             file_name: &import.csv_file_name,
             file_url: &file_url,
-            data_dictionary_url: &data_dictionary.url,
+            data_dictionary_url: &dictionary_url(&base_url, &data_dictionary.id),
         },
     )?;
     *progress = Progress::Added {

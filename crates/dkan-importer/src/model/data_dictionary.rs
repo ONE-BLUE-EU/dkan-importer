@@ -9,13 +9,27 @@ pub struct DataDictionary {
     pub id: String,
     pub name: String,
     pub fields: Value,
-    pub url: String,
+}
+
+/// The URL of the data dictionary `id` of the DKAN instance at `base_url`: its item in the
+/// metastore, which a distribution's `describedBy` points to
+pub fn dictionary_url(base_url: &HttpsUrl, id: &str) -> String {
+    base_url
+        .endpoint(&[
+            "api",
+            "1",
+            "metastore",
+            "schemas",
+            "data-dictionary",
+            "items",
+            id,
+        ])
+        .to_string()
 }
 
 impl DataDictionary {
-    /// The data dictionary `id` of the DKAN instance at `base_url`, from `items`, the body of the
-    /// list of its data dictionaries
-    pub fn from_items(base_url: &HttpsUrl, id: &str, items: &str) -> Result<Self, anyhow::Error> {
+    /// The data dictionary `id`, from `items`, the body of DKAN's list of its data dictionaries
+    pub fn from_items(id: &str, items: &str) -> Result<Self, anyhow::Error> {
         // Parse the response as an array of schema objects
         let schemas: Vec<Value> = serde_json::from_str(items).map_err(|e| {
             anyhow::anyhow!("The list of data dictionaries is not a JSON array: {e}")
@@ -30,9 +44,32 @@ impl DataDictionary {
                     == Some(id)
             })
             .ok_or_else(|| anyhow::anyhow!("Data dictionary with identifier '{id}' not found"))?;
+        Self::from_schema(id, &matching_schema)
+    }
 
+    /// The data dictionary in `item`, one item of DKAN's data dictionaries, as
+    /// `<site>/api/1/metastore/schemas/data-dictionary/items/<id>` serves it
+    pub fn from_item(item: &str) -> Result<Self, anyhow::Error> {
+        let schema: Value = serde_json::from_str(item)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "The data dictionary is not one item of DKAN's data dictionaries (a JSON object with \"identifier\" and \"data\")"
+                )
+            })?;
+        let id = schema
+            .get("identifier")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("The data dictionary has no identifier"))?;
+        Self::from_schema(id, &schema)
+    }
+
+    /// The data dictionary `id` from `schema`, its item, with the field names and titles
+    /// normalized and refused if any repeat
+    fn from_schema(id: &str, schema: &Value) -> Result<Self, anyhow::Error> {
         // Extract the data portion and convert to JSON Schema format
-        let data = matching_schema
+        let data = schema
             .get("data")
             .ok_or_else(|| anyhow::anyhow!("Data dictionary data not found"))?;
 
@@ -42,7 +79,6 @@ impl DataDictionary {
         Self::check_duplicates(&normalized_fields)?;
 
         Ok(DataDictionary {
-            // The schema was matched on this identifier above
             id: id.to_string(),
             name: data
                 .get("title")
@@ -50,17 +86,6 @@ impl DataDictionary {
                 .ok_or_else(|| anyhow::anyhow!("Data dictionary '{id}' has no title"))?
                 .to_string(),
             fields: normalized_fields,
-            url: base_url
-                .endpoint(&[
-                    "api",
-                    "1",
-                    "metastore",
-                    "schemas",
-                    "data-dictionary",
-                    "items",
-                    id,
-                ])
-                .to_string(),
         })
     }
 

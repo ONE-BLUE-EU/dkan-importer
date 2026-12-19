@@ -3,11 +3,12 @@
 // reset; cargo run -- --url https://dkan.ddev.site --excel-file a --schema-name "Samples Dictionary"
 // reset; cargo run -- --url https://dkan.ddev.site --excel-file ./data/Sample_Collection_North_Adriatic_26Feb2025.xlsx --sheet-name Sample --schema-name "Samples Dictionary"
 
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Environment, Import, SheetNames, run},
+    import::{Environment, Import, Mode, SheetNames, Upload, run},
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -26,17 +27,43 @@ use std::process::ExitCode;
 #[command(about = "A tool to validate Excel files against JSON schemas")]
 #[command(version)]
 struct Args {
-    /// URL to fetch the JSON schema from, and to where the data will be uploaded
-    #[arg(short, long)]
-    base_url: String,
+    /// URL to fetch the JSON schema from, and to where the data will be uploaded. Not with --check.
+    #[arg(
+        short,
+        long,
+        required_unless_present = "check",
+        conflicts_with = "check"
+    )]
+    base_url: Option<String>,
 
     /// Absolute path to the Excel file to validate (the file that will be validated against the JSON schema)
     #[arg(short, long)]
     excel_file: String,
 
-    /// The UUID of the DKAN data dictionary that will be used to validate the Excel file
-    #[arg(long)]
-    data_dictionary_id: String,
+    /// The UUID of the DKAN data dictionary that will be used to validate the Excel file. Not
+    /// with --check, which reads the data dictionary from --dictionary-file.
+    #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+    data_dictionary_id: Option<String>,
+
+    /// Check the Excel file without DKAN: validate it against the data dictionary in
+    /// --dictionary-file and save the CSV file, the run log and the error log, but log in to
+    /// nothing and upload nothing. So a sheet can be checked before its data dictionary or
+    /// dataset is in DKAN. Not with --base-url, --data-dictionary-id, --username, --password
+    /// or --dataset-id.
+    ///
+    /// Example:
+    ///   curl -o bioassays.json \
+    ///     https://localhost/api/1/metastore/schemas/data-dictionary/items/<UUID>
+    ///   dkan-importer --check --dictionary-file bioassays.json --excel-file data.xlsx ...
+    #[arg(long, requires = "dictionary_file", verbatim_doc_comment)]
+    check: bool,
+
+    /// With --check: the data dictionary to validate with, as one item of DKAN's data
+    /// dictionaries (a JSON object with "identifier" and "data"), as
+    /// <site>/api/1/metastore/schemas/data-dictionary/items/<UUID> serves it.
+    // Not `requires = "check"`: clap counts the flag's default (false) as present
+    #[arg(long, value_name = "PATH")]
+    dictionary_file: Option<String>,
 
     /// The sheet to import (Sheet1 if not given). Give it more than once to merge several
     /// sheets with the same columns into one CSV file, in the order given; each is read and
@@ -49,17 +76,19 @@ struct Args {
     #[arg(long, default_value = "Sheet1", verbatim_doc_comment)]
     sheet_name: Vec<String>,
 
-    /// The username for the remote API authentication.
-    #[arg(long)]
-    username: String,
+    /// The username for the remote API authentication. Not with --check.
+    #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+    username: Option<String>,
 
-    /// The password for the remote API authentication. If not specified, the password will be required during runtime.
-    #[arg(long)]
+    /// The password for the remote API authentication. If not specified, the password will be
+    /// required during runtime. Not with --check.
+    #[arg(long, conflicts_with = "check")]
     password: Option<String>,
 
-    /// The UUID of the existing DKAN dataset to add the CSV file as a distribution
-    #[arg(long)]
-    dataset_id: String,
+    /// The UUID of the existing DKAN dataset to add the CSV file as a distribution. Not with
+    /// --check.
+    #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+    dataset_id: Option<String>,
 
     /// Unpivot the sheet: turn each sample column into one row per cell.
     ///
@@ -264,7 +293,49 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let files = RunFiles::now(&arguments.dataset_id, &sheet_names);
+    let mode = match (
+        arguments.check,
+        arguments.dictionary_file,
+        arguments.base_url,
+        arguments.username,
+        arguments.dataset_id,
+        arguments.data_dictionary_id,
+    ) {
+        (true, Some(dictionary_file), None, None, None, None) => Mode::Check { dictionary_file },
+        (false, Some(_), ..) => Args::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "--dictionary-file is only read with --check",
+            )
+            .exit(),
+        (
+            false,
+            None,
+            Some(base_url),
+            Some(username),
+            Some(dataset_id),
+            Some(data_dictionary_id),
+        ) => Mode::Upload(Upload {
+            base_url,
+            username,
+            dataset_id,
+            data_dictionary_id,
+        }),
+        // clap requires either --check with --dictionary-file, or all the upload arguments
+        _ => {
+            eprintln!(
+                "❌ Give --check with --dictionary-file, or --base-url, --username, --dataset-id and --data-dictionary-id"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let files = RunFiles::now(
+        match &mode {
+            Mode::Upload(upload) => &upload.dataset_id,
+            Mode::Check { .. } => "check",
+        },
+        &sheet_names,
+    );
     let unpivot = match (arguments.unpivot_chemistry, arguments.headers_column) {
         (true, Some(headers_column)) => Some(Unpivot {
             headers_column,
@@ -282,10 +353,7 @@ fn main() -> ExitCode {
     let import = Import {
         excel_file: arguments.excel_file,
         sheet_names,
-        data_dictionary_id: arguments.data_dictionary_id,
-        dataset_id: arguments.dataset_id,
-        base_url: arguments.base_url,
-        username: arguments.username,
+        mode,
         csv_file_name: files.csv,
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
@@ -328,7 +396,7 @@ struct Terminal {
 impl Environment for Terminal {
     type Dkan = HttpDkan;
 
-    fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
         std::fs::read(path)
     }
 

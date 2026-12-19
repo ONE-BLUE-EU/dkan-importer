@@ -1,7 +1,9 @@
 //! Whole imports against a fake DKAN and a fake environment: no network, no files, no terminal.
 
 use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
-use dkan_importer::import::{Environment, Import, SheetNames, VALIDATION_REPORT_TITLE, run};
+use dkan_importer::import::{
+    Environment, Import, Mode, SheetNames, Upload, VALIDATION_REPORT_TITLE, run,
+};
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
 use excel_core::anyhow::{self, Result};
@@ -86,7 +88,7 @@ impl Dkan for FakeDkan {
     fn data_dictionary(&self, id: &str) -> Result<DataDictionary> {
         self.call(Call::DataDictionary(id.to_string()), Step::DataDictionary)?;
         let items = json!([{"identifier": "dd-1", "data": self.dictionary}]).to_string();
-        DataDictionary::from_items(&BASE_URL.parse()?, id, &items)
+        DataDictionary::from_items(id, &items)
     }
 
     fn upload_csv(&self, file_name: &str, csv: Vec<u8>) -> Result<String> {
@@ -127,6 +129,8 @@ struct FakeEnvironment {
     excel: Option<Vec<u8>>,
     /// The bytes of the Master data index at [`INDEX_PATH`]; `None` when it cannot be read
     index: Option<Vec<u8>>,
+    /// The bytes of the data dictionary file at [`DICTIONARY_PATH`]; `None` when it cannot be read
+    dictionary_file: Option<Vec<u8>>,
     /// Handed over once, on connecting
     dkan: Option<FakeDkan>,
     /// The base URL and user of each connection
@@ -142,9 +146,10 @@ struct FakeEnvironment {
 impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
-    fn read_excel(&mut self, path: &str) -> io::Result<Vec<u8>> {
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
         let file = match path {
             INDEX_PATH => &self.index,
+            DICTIONARY_PATH => &self.dictionary_file,
             _ => &self.excel,
         };
         file.clone()
@@ -222,15 +227,22 @@ fn import() -> Import {
     Import {
         excel_file: "samples.xlsx".to_string(),
         sheet_names: sheet_names(&["Sheet1"]),
-        data_dictionary_id: "dd-1".to_string(),
-        dataset_id: "ds-1".to_string(),
-        base_url: BASE_URL.to_string(),
-        username: "admin".to_string(),
+        mode: Mode::Upload(upload_to(BASE_URL)),
         csv_file_name: CSV_FILE_NAME.to_string(),
         unpivot: None,
         extra_columns_to: None,
         index_file: None,
         campaign: None,
+    }
+}
+
+/// An upload to dataset ds-1 at `base_url`, validated with data dictionary dd-1
+fn upload_to(base_url: &str) -> Upload {
+    Upload {
+        base_url: base_url.to_string(),
+        username: "admin".to_string(),
+        dataset_id: "ds-1".to_string(),
+        data_dictionary_id: "dd-1".to_string(),
     }
 }
 
@@ -242,6 +254,7 @@ fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
     FakeEnvironment {
         excel: Some(excel),
         index: None,
+        dictionary_file: None,
         dkan: Some(dkan),
         connections: Vec::new(),
         error_log: Vec::new(),
@@ -411,7 +424,7 @@ fn the_distribution_replaced_has_its_file_deleted_once_the_new_one_is_added() {
 #[test]
 fn a_url_that_is_not_https_stops_the_run_before_reading_the_file_or_connecting() {
     let mut import = import();
-    import.base_url = "http://dkan.example".to_string();
+    import.mode = Mode::Upload(upload_to("http://dkan.example"));
     let mut environment = environment(valid_sheet(), dkan(None, None));
     // Reading the file would fail, so the URL must be refused first
     environment.excel = None;
@@ -1516,4 +1529,143 @@ fn rows_that_cannot_be_given_a_sample_code_stop_the_run_before_the_upload() {
     assert!(error.starts_with(&format!("{expected}\n")), "{error}");
     assert!(outcome.saved_csv.is_empty());
     assert!(!outcome.calls.contains(&upload()), "{:?}", outcome.calls);
+}
+
+// ---------- --check: validating against a data dictionary file, without DKAN ----------
+
+const DICTIONARY_PATH: &str = "dictionaries/samples.json";
+
+/// A check of [`valid_sheet`] against the data dictionary file
+fn check() -> Import {
+    Import {
+        mode: Mode::Check {
+            dictionary_file: DICTIONARY_PATH.to_string(),
+        },
+        ..import()
+    }
+}
+
+/// The samples data dictionary as one item of DKAN's data dictionaries, as a file holds it
+fn samples_dictionary_file() -> Vec<u8> {
+    json!({"identifier": "dd-1", "data": samples_dictionary()})
+        .to_string()
+        .into_bytes()
+}
+
+fn check_environment(excel: Vec<u8>, dictionary_file: Option<Vec<u8>>) -> FakeEnvironment {
+    FakeEnvironment {
+        dictionary_file,
+        ..environment(excel, dkan(None, None))
+    }
+}
+
+/// The top of the run log of a check: the dictionary file, no dataset
+fn check_header(dictionary_name: &str) -> String {
+    format!(
+        "Excel file: samples.xlsx
+Excel sheet: Sheet1
+Dictionary file: samples.json
+Dictionary Name: {dictionary_name}
+
+
+"
+    )
+}
+
+const CHECK_ONLY: &str = "ℹ️  Nothing uploaded: --check validates and saves the CSV file only";
+
+#[test]
+fn a_check_validates_with_the_dictionary_file_and_saves_the_csv_without_reaching_dkan() {
+    let outcome = run_import(
+        &check(),
+        check_environment(valid_sheet(), Some(samples_dictionary_file())),
+    );
+
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+    assert!(outcome.connections.is_empty(), "{:?}", outcome.connections);
+    assert!(outcome.calls.is_empty(), "{:?}", outcome.calls);
+    assert_eq!(
+        outcome.saved_csv,
+        vec![(CSV_FILE_NAME.to_string(), VALID_CSV.to_string())]
+    );
+    assert!(
+        outcome.log.starts_with(&check_header("Samples")),
+        "{}",
+        outcome.log
+    );
+    let closed = closing(CSV_GENERATED, CHECK_ONLY);
+    assert!(outcome.log.ends_with(&closed), "{}", outcome.log);
+}
+
+#[test]
+fn a_check_reports_rows_failing_validation_in_the_error_log_like_an_upload() {
+    let outcome = run_import(
+        &check(),
+        check_environment(invalid_sheet(), Some(samples_dictionary_file())),
+    );
+
+    let expected =
+        "Excel validation failed with 1 error(s) across 1 row(s). Check the error log for details.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty(), "{:?}", outcome.connections);
+    let [(title, report)] = outcome.error_log.as_slice() else {
+        panic!("one entry expected: {:?}", outcome.error_log);
+    };
+    assert_eq!(title, VALIDATION_REPORT_TITLE);
+    let expected_start = format!("{}=====", check_header("Samples"));
+    assert!(report.starts_with(&expected_start), "{report}");
+    assert!(report.contains("Row 3: 1 error(s)\n"), "{report}");
+    assert!(outcome.saved_csv.is_empty());
+    let closed = closing(CSV_NOT_GENERATED, CHECK_ONLY);
+    assert!(outcome.log.ends_with(&closed), "{}", outcome.log);
+}
+
+#[test]
+fn a_dictionary_file_that_cannot_be_read_stops_the_check_naming_it() {
+    let outcome = run_import(&check(), check_environment(valid_sheet(), None));
+
+    let expected = "Cannot read the data dictionary file \"dictionaries/samples.json\": no file dictionaries/samples.json";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.connections.is_empty(), "{:?}", outcome.connections);
+    assert!(outcome.saved_csv.is_empty());
+    let top = check_header(&format!("(not read: {expected})"));
+    assert!(outcome.log.starts_with(&top), "{}", outcome.log);
+    let closed = closing(CSV_NOT_GENERATED, CHECK_ONLY);
+    assert!(outcome.log.ends_with(&closed), "{}", outcome.log);
+}
+
+#[test]
+fn a_dictionary_file_that_is_not_one_dkan_item_stops_the_check_naming_it() {
+    let list = json!([{"identifier": "dd-1", "data": samples_dictionary()}]).to_string();
+    let cases = [
+        (
+            list.into_bytes(),
+            "The data dictionary is not one item of DKAN's data dictionaries",
+        ),
+        (vec![0xff, 0xfe], "is not UTF-8 text"),
+    ];
+    for (bytes, reason) in cases {
+        let outcome = run_import(&check(), check_environment(valid_sheet(), Some(bytes)));
+
+        let error = outcome.error.expect("the check must stop");
+        assert!(
+            error.starts_with("The data dictionary file \"dictionaries/samples.json\""),
+            "{error}"
+        );
+        assert!(error.contains(reason), "{error}");
+        assert!(outcome.saved_csv.is_empty());
+    }
+}
+
+#[test]
+fn a_check_stops_on_an_unreadable_excel_file_before_reading_the_dictionary_file() {
+    let mut environment = check_environment(valid_sheet(), None);
+    environment.excel = None;
+
+    let outcome = run_import(&check(), environment);
+
+    let expected = "Cannot read the Excel file \"samples.xlsx\": no file samples.xlsx";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    let top = check_header("(not read: the run stopped before reading the data dictionary file)");
+    assert!(outcome.log.starts_with(&top), "{}", outcome.log);
 }
