@@ -30,8 +30,20 @@ enum Column {
 /// The samples of the workbook's [`SAMPLE_SHEET`]: each tag, with its lab's code when the data
 /// dictionary takes it
 struct Samples {
-    /// By tag: the code, `None` when the codes are not taken
-    codes: HashMap<String, Option<String>>,
+    /// By tag: the sheet row of each sample with the tag, and its code, `None` when the codes are
+    /// not taken. A tag in more than one row cannot be imported, as its samples cannot be told
+    /// apart, but only matters when a column names it.
+    rows: HashMap<String, Vec<(usize, Option<String>)>>,
+}
+
+impl Samples {
+    /// The code of the one sample with `tag`
+    fn code(&self, tag: &str) -> Option<&str> {
+        match self.rows.get(tag)?.as_slice() {
+            [(_, code)] => code.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl ExcelValidator {
@@ -254,9 +266,8 @@ impl ExcelValidator {
                     let mut result = kept.clone();
                     result.insert(headers_column.clone(), Value::String(tag.clone()));
                     result.insert(values_column.clone(), Value::String(value.clone()));
-                    if let (Some(field), Some(Some(code))) = (source_field, samples.codes.get(tag))
-                    {
-                        result.insert(field.to_string(), Value::String(code.clone()));
+                    if let (Some(field), Some(code)) = (source_field, samples.code(tag)) {
+                        result.insert(field.to_string(), Value::String(code.to_string()));
                     }
                     parsed_rows.push((row_number, result));
                 }
@@ -402,11 +413,26 @@ impl ExcelValidator {
             Ok(group) => group,
             Err(reason) => return Column::Neither(reason),
         };
+        let twice: Vec<String> = group
+            .tags()
+            .iter()
+            .filter_map(|tag| {
+                let rows = samples.rows.get(tag).filter(|rows| rows.len() > 1)?;
+                let rows: Vec<String> = rows.iter().map(|(row, _)| row.to_string()).collect();
+                Some(format!(
+                    "{tag} is in the {SAMPLE_SHEET} sheet more than once (rows {})",
+                    rows.join(", ")
+                ))
+            })
+            .collect();
+        if !twice.is_empty() {
+            return Column::Neither(twice.join("; "));
+        }
         let missing: Vec<&str> = group
             .tags()
             .iter()
             .map(String::as_str)
-            .filter(|tag| !samples.codes.contains_key(*tag))
+            .filter(|tag| !samples.rows.contains_key(*tag))
             .collect();
         match missing.as_slice() {
             [] => Column::Tags(group.tags().to_vec()),
@@ -421,8 +447,7 @@ impl ExcelValidator {
     }
 }
 
-/// The tags of the Sample sheet, each with its code when `source_field` takes the codes. Refused
-/// when a tag is there twice, as its results could not tell which sample they are of.
+/// The tags of the Sample sheet, each with its rows and its codes when `source_field` takes them
 fn read_samples(range: &Range<Data>, source_field: Option<&str>) -> Result<Samples> {
     let (first_row, _) = range.start().unwrap_or((0, 0));
     let mut rows = range.rows();
@@ -447,8 +472,7 @@ fn read_samples(range: &Range<Data>, source_field: Option<&str>) -> Result<Sampl
         }
     };
 
-    let mut codes: HashMap<String, Option<String>> = HashMap::new();
-    let mut rows_of: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut samples: HashMap<String, Vec<(usize, Option<String>)>> = HashMap::new();
     for (row_index, row) in rows.enumerate() {
         let text = |column: usize| {
             row.get(column)
@@ -458,25 +482,10 @@ fn read_samples(range: &Range<Data>, source_field: Option<&str>) -> Result<Sampl
         let Some(tag) = text(tag_column) else {
             continue;
         };
-        rows_of
-            .entry(tag.clone())
-            .or_default()
-            .push(sheet_row(first_row, row_index.saturating_add(1)));
-        codes.insert(tag, code_column.and_then(text));
-    }
-    let twice: Vec<String> = rows_of
-        .into_iter()
-        .filter(|(_, rows)| rows.len() > 1)
-        .map(|(tag, rows)| {
-            let rows: Vec<String> = rows.iter().map(usize::to_string).collect();
-            format!("{tag} (rows {})", rows.join(", "))
-        })
-        .collect();
-    if !twice.is_empty() {
-        return Err(anyhow::anyhow!(
-            "The sheet \"{SAMPLE_SHEET}\" lists these Sample Tags more than once: {}.",
-            twice.join(", ")
+        samples.entry(tag).or_default().push((
+            sheet_row(first_row, row_index.saturating_add(1)),
+            code_column.and_then(text),
         ));
     }
-    Ok(Samples { codes })
+    Ok(Samples { rows: samples })
 }

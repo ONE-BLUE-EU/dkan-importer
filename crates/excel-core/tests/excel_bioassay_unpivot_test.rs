@@ -304,14 +304,33 @@ fn the_sample_sheet_must_list_each_tag_once_with_its_code() {
     let without_tags = [vec![Text("Sample Code")], vec![Text("LAB-02A")]];
     let error = run(&[header(&["OBA-ST02-A"])], &without_tags).unwrap_err();
     assert_eq!(error, "The sheet \"Sample\" has no \"Sample Tag\" column.");
+}
 
+/// A tag listed twice has two codes, so its results cannot be told apart; tags no column names
+/// do not matter
+#[test]
+fn a_column_naming_a_tag_listed_twice_in_the_sample_sheet_stops_the_run() {
     let mut twice = sample_sheet();
     twice.push(vec![Text("LAB-X"), Text("OBA-ST01-B"), Text("Again")]);
-    let error = run(&[header(&["OBA-ST02-A"])], &twice).unwrap_err();
-    assert_eq!(
-        error,
-        "The sheet \"Sample\" lists these Sample Tags more than once: OBA-ST01-B (rows 3, 6)."
-    );
+
+    let unnamed = run(
+        &[header(&["OBA-ST02-A"]), row("NOEC", vec![Number(1.0)])],
+        &twice,
+    )
+    .unwrap();
+    let named = run(
+        &[header(&["OBA-ST01-A, B"]), row("NOEC", vec![Number(1.0)])],
+        &twice,
+    )
+    .unwrap_err();
+
+    let expected = [
+        "Bioassay name,Main determinand,Sample Tag,Source Sample Code,Result value",
+        "Microtox,NOEC,OBA-ST02-A,LAB-02A,1",
+    ];
+    assert_eq!(unnamed.lines, expected);
+    let expected = "  column C \"OBA-ST01-A, B\": OBA-ST01-B is in the Sample sheet more than once (rows 3, 6)";
+    assert!(named.contains(expected), "{named}");
 }
 
 #[test]
