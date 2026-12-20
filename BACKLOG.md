@@ -440,20 +440,17 @@ Names use `_` for spaces and drop `[NEW] ` and `_Project_ONEBLUE` (Drive's uploa
   holds IBR25 and IBR26). Blank cells, cells other than letters and digits, and a case study other
   than the station's stop the run.
 - [x] Local index: Stations and Station mapping rows of the 15 split files, by
-  `data/work/biota_station_rows.py` (docstring has the rules). Station IDs as spelled in Stations
-  (B1). Split rows matched back to their source rows (all 281); BIOTA/BIRD stations from the
-  source's Station mapping rows, checked against each row's label (0 mismatches; the check fails
-  when mutated). 59 Station mapping rows, no campaign_code.
-  - Megafauna (not in the index): one station per Station Label. Same place within 5 km (the
-    index's review threshold) reuses the station: Pellestrina → NAD-02 (3.3 km), Chioggia → NAD-07
-    (0.9 km); their labels and source_files cells extended. 11 new: ION-01, NAD-08, MAD-01, TYR-05,
-    NAD-09, TYR-06, TYR-07, NAD-10, NAD-11, NAD-12, TYR-08. Venezia, Cavallino Treporti, Rosolina
-    are 8–10 km from the BIOTA stations of the same name, so new. Ionian Sea, North / Mid Adriatic
-    Sea have no coordinates (flag `some_rows_without_parseable_coordinate_pair`); Pisa has two
-    pairs 3.7 km apart (mean).
-  - Paste files for the remote index: `data/work/biota-stations-2026-12-20-stations.tsv` (append
-    to Stations), `-station-mapping.tsv` (append to Station mapping), `-stations-edits.csv`
-    (4 cells of NAD-02 / NAD-07).
+  `data/work/biota_station_rows.py` (docstring has the rules). The PO (2026-12-20): Biota have no
+  stations, number them; user: per campaign, `STnn`. Each (campaign, place) is a station, numbered
+  in order of first appearance, after the campaign's own ST numbers (ESP25 from ST27, IBR26 from
+  ST42). Place = the source's Station mapping station (checked against the label: 0 mismatches) or
+  the Megafauna label (Pellestrina, Chioggia = NAD-02, NAD-07). 31 stations, 37 Station mapping
+  rows, with campaign_code. Rows without a Campaign code (Historical dolphins ×2, Tyrrhenian
+  megafauna, 22 rows) get none yet. The old Biota stations (BAL-01, …, no campaign) are left as
+  they are, unused. An earlier version (Megafauna-only IDs ION-01 …, no campaign) was pasted to
+  the remote and is replaced.
+  - Paste files: `data/work/biota-stations-2026-12-20-stations.tsv` (Stations, from A283) and
+    `-station-mapping.tsv` (Station mapping, from A1457).
   - [ ] Remote index updated by the user.
 - [ ] **PO (blocking):**
   - Historical dolphin samples 2011–2022 (Megafauna 15 rows, BIOTA 5): no Campaign code, none to
@@ -461,7 +458,8 @@ Names use `_` for spaces and drop `[NEW] ` and `_Project_ONEBLUE` (Drive's uploa
   - Tyrrhenian Sea (marine megafauna) 2024–2025 (2 dolphins): no Campaign code (TYR25 by his
     area rule?) and no dataset.
   - Spanish Coast (biota) rows 46–55, Cadiz (Atlantic): C01 / ESP25 in his columns, but his
-    Station mapping puts Cadiz at IBR-05, a C02 station.
+    Station mapping puts Cadiz at IBR-05, a C02 station. No longer blocks (Cadiz is ESP25's ST29),
+    asked anyway.
   - BIRD: `Institution Code*` (required) blank in all 109 rows, Institution sheet empty; the file
     name says IRSA_UNIMI (CNR-IRSA or UNIMI?).
 - [x] Template fix: the three Biota Sample sheets repeat AI:AL as AR:AU (same titles but for a
@@ -470,8 +468,8 @@ Names use `_` for spaces and drop `[NEW] ` and `_Project_ONEBLUE` (Drive's uploa
   header cells changed in the 15 files. [ ] The 15 split files re-uploaded as new versions, and the
   edit made in the remote sources.
 - [x] `--check` of the 15 split files (local Samples dictionary, `--index --codes-from-columns
-  --extra-columns-to`): 10 pass; Historical dolphins ×2 and Tyrrhenian megafauna stop at their blank
-  codes, Spanish Coast at the Cadiz case study, BIRD at Institution Code. Found and fixed on the way
+  --extra-columns-to`): 11 pass with the STnn stations; Historical dolphins ×2 and Tyrrhenian megafauna stop at their blank
+  codes, BIRD at Institution Code. Found and fixed on the way
   (9a2c10a): with `--extra-columns-to` the two columns moved into the remark before the codes read
   them.
 
