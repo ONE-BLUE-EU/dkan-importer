@@ -353,7 +353,7 @@ parameters sheets of three files (index rows 16–18): `Sample_Collection_BIOTA.
 
 The allowed values of the Biota parameters dictionary (Taxa group, Sex, Age class) are the
 templates' own Dictionary sheet. Rule (user): fix what we can ourselves, locally; the user copies the
-edits to the remote files. Done locally (backups in `data/backup-2026-12-19/`), 908 cells, listed
+edits to the remote files. Done locally, 908 cells, listed
 cell by cell in `data/work/biota-edits-2026-12-19.csv` (made by `data/work/biota_edits.py`, applied
 by `data/work/setcells.py`, grouped for the remote in `data/work/biota-remote-edits-2026-12-19.md`):
 - Taxa group spellings → the allowed values (`Cephalopods`/`chefalopoda` → Cephalopod, `Mammal` →
@@ -376,6 +376,104 @@ station IDs differ between Stations and Station mapping (B1), `Sample_Collection
 stations by place (`Peniche` = 5 stations), the Megafauna file is not in Stations/Station mapping,
 and the templates' "Candidate campaign" column (BJ) contradicts the geography (Peniche, Cadiz →
 ION25; Saronikos gulf → TYR25; some `TYR25; ESP25`; empty in Megafauna). No Biota dataset exists.
+
+### Biota: split by Candidate campaign (2026-12-19)
+
+**Sources:** the three Biota files in `data/`, downloaded from Drive at 14:3x UTC on 2026-12-19, after
+the PO filled in "Candidate campaign" and added `Case study` / `Campaign code` (Sample BK/BL, for Sample
+code generation) to Megafauna and BIRD.
+- The PO's Drive files did not have the 908 template fixes above. They were applied again
+  (`data/work/setcells.py` with `biota-edits-2026-12-19.csv`; every old value matched).
+- Sample_Collection_BIOTA got the two columns from us (`data/work/biota-codes-edits-2026-12-19.csv`):
+  - Case study by the campaign's sea.
+  - Campaign code only where the PO's own mapping decides it: NAD25 / TYR25 (the same campaigns in
+    Megafauna) and AEG25 (index campaign of the same sea and year).
+- LibreOffice with recalculate-on-load: every Sample and Biota parameters cell of the three sources
+  equals its cached value (dates differ only in display).
+
+**Split:** each source was split into one file per campaign by `data/work/split_biota.py` (its
+docstring describes the rules), into `data/split-2026-12-19-biota/<source>/<source>__<campaign>.xlsx`.
+Names use `_` for spaces and drop `[NEW] ` and `_Project_ONEBLUE` (Drive's upload failed on names of
+119+ characters). 15 files: Megafauna 7, BIRD 1, Sample_Collection_BIOTA 7.
+- A trailing "(…; verify)" note is not part of the campaign; the cell keeps it.
+- Sample and Biota parameters: rows are split by campaign. Analytical results: sample columns are split by
+  Sample Code or Tag. Every other sheet is copied whole. BIRD `VIO_01`–`VIO_04` name no sample and are
+  kept.
+- The split edits the XML, so formula cached values (the importer reads them) are kept.
+- Template fixes:
+  - Sample_Collection_BIOTA Sample!A103 (T120/25) built its code from row 107's station, so the code
+    changed to `…_Venezia (VE)_T120/25`, in Sample and in Biota parameters.
+  - In Megafauna, Sample!A65:A68 (empty rows) read row 61–64; their value stays empty.
+- Checked:
+  - `data/work/check_biota_split.py` per source: 63/63, 109/109 and 109/109 samples, 0 problems. It
+    fails on a missing file and on the wrong source.
+  - LibreOffice: 281 Sample Codes and 583 Biota parameters cells equal the cached values. A planted
+    stale value was recalculated.
+
+**Drive and index:**
+- [x] First upload at 14:33 UTC, before the fixes and the new columns; replaced.
+- [x] Re-uploaded at 14:49 UTC to Drive folder `1cImIz3vnZQG3ZpUYUTFZa3CWgVDqydD_`. The 15 files were
+  downloaded again and are byte-identical to the split; ids are in `data/work/biota-split-drive-2026-12-19.tsv`.
+- [x] Local index: the remote copy of 14:34 (with the PO's new Megafauna gids, unchanged at 14:49).
+  Cells D16:F18 (Biota parameters, Samples, Chemistry of each source) are now
+  "Initial file: <link>" plus one "Split file N: <link>" line per split file. F lists only files with
+  chemistry. Built from the remote copy by `data/work/index_biota_links.py` + `setcells.py`
+  (`data/work/index-biota-links-edits-2026-12-19.csv`). Laid out by `data/work/index_layout.py`:
+  wrap on, top-aligned, D-F 140 wide, row heights to fit, no cell-wide links; checked by rendering in
+  LibreOffice.
+  - [x] Copied to the remote index by the user (15:44 UTC); data/Master data index.xlsx is now that remote copy.
+- Live DKAN (checked 2026-12-19): the PO created 11 empty Biota datasets, one per campaign, titled as
+  the Candidate campaign (`data/work/biota-datasets-live-2026-12-19.tsv`). Historical dolphin samples,
+  North Adriatic (turtles) and Tyrrhenian Sea (turtles) each get split files from two sources.
+  Tyrrhenian Sea (marine megafauna) 2024-2025 (2 samples, "species conflict; verify") has no dataset.
+  The local site predates them: sync from prod before a local import.
+- [x] 2026-12-20: the PO filled in the codes after the split (BIRD BIR24 → MED24; Spanish Coast ESP25;
+  Iberian IBR25 / IBR26). Sources rebuilt as his Drive files + the 908 fixes (the only other
+  difference), re-split: only those 3 files changed, only in Campaign code. Replaced on Drive as new
+  versions (same ids); downloaded back, byte-identical.
+
+### Biota: Sample codes and stations (2026-12-20)
+
+- [x] `--codes-from-columns` (commit f9f1624): each row's case study and campaign come from its own
+  `Case study` / `Campaign code` cells; its station is its Station mapping row's, whatever the label;
+  no campaign_code needed in Station mapping; every row kept (one split file = one dataset; Iberian
+  holds IBR25 and IBR26). Blank cells, cells other than letters and digits, and a case study other
+  than the station's stop the run.
+- [x] Local index: Stations and Station mapping rows of the 15 split files, by
+  `data/work/biota_station_rows.py` (docstring has the rules). Station IDs as spelled in Stations
+  (B1). Split rows matched back to their source rows (all 281); BIOTA/BIRD stations from the
+  source's Station mapping rows, checked against each row's label (0 mismatches; the check fails
+  when mutated). 59 Station mapping rows, no campaign_code.
+  - Megafauna (not in the index): one station per Station Label. Same place within 5 km (the
+    index's review threshold) reuses the station: Pellestrina → NAD-02 (3.3 km), Chioggia → NAD-07
+    (0.9 km); their labels and source_files cells extended. 11 new: ION-01, NAD-08, MAD-01, TYR-05,
+    NAD-09, TYR-06, TYR-07, NAD-10, NAD-11, NAD-12, TYR-08. Venezia, Cavallino Treporti, Rosolina
+    are 8–10 km from the BIOTA stations of the same name, so new. Ionian Sea, North / Mid Adriatic
+    Sea have no coordinates (flag `some_rows_without_parseable_coordinate_pair`); Pisa has two
+    pairs 3.7 km apart (mean).
+  - Paste files for the remote index: `data/work/biota-stations-2026-12-20-stations.tsv` (append
+    to Stations), `-station-mapping.tsv` (append to Station mapping), `-stations-edits.csv`
+    (4 cells of NAD-02 / NAD-07).
+  - [ ] Remote index updated by the user.
+- [ ] **PO (blocking):**
+  - Historical dolphin samples 2011–2022 (Megafauna 15 rows, BIOTA 5): no Campaign code, none to
+    infer (11 years, two seas).
+  - Tyrrhenian Sea (marine megafauna) 2024–2025 (2 dolphins): no Campaign code (TYR25 by his
+    area rule?) and no dataset.
+  - Spanish Coast (biota) rows 46–55, Cadiz (Atlantic): C01 / ESP25 in his columns, but his
+    Station mapping puts Cadiz at IBR-05, a C02 station.
+  - BIRD: `Institution Code*` (required) blank in all 109 rows, Institution sheet empty; the file
+    name says IRSA_UNIMI (CNR-IRSA or UNIMI?).
+- [x] Template fix: the three Biota Sample sheets repeat AI:AL as AR:AU (same titles but for a
+  double space, all empty), and duplicate headers stop the import. AR1:AU1 cleared
+  (`data/work/biota-duplicate-headers-edits-2026-12-20.csv`), sources re-split: only those 4
+  header cells changed in the 15 files. [ ] The 15 split files re-uploaded as new versions, and the
+  edit made in the remote sources.
+- [x] `--check` of the 15 split files (local Samples dictionary, `--index --codes-from-columns
+  --extra-columns-to`): 10 pass; Historical dolphins ×2 and Tyrrhenian megafauna stop at their blank
+  codes, Spanish Coast at the Cadiz case study, BIRD at Institution Code. Found and fixed on the way
+  (9a2c10a): with `--extra-columns-to` the two columns moved into the remark before the codes read
+  them.
 
 ### Deferred: Biota
 
@@ -417,9 +515,8 @@ keeps every code (Aegean: the two uploaded files are byte-identical). Still to d
 - [x] **Arctic: 107 rows had a time of day in Sampling duration - hours** (`16:00:00`,
   `00:29:00`, `23:20:00`, …; the same for every bottle of a cast, so a start time, not a
   duration). Decided 2026-12-12 (user, no PO question): the time moved into Date of sampling start
-  (whose cell format already shows `hh:mm`), the duration cleared. Local file done (backup
-  `data/backup-2026-12-12/…Arctic 1 (before times).xlsx`); paste file for the remote:
-  `data/work/arctic-dates-D2-D443.txt` (D2:D443), then clear F2:F453. Remote done and verified
+  (whose cell format already shows `hh:mm`), the duration cleared. Local file done; the remote got
+  D2:D443 pasted, then F2:F453 cleared. Remote done and verified
   identical to the local file on every sheet (2026-12-12).
 
 - [x] **Spanish Coast: 138 sediment latitudes had lost their decimals** (column O, rows 2004–2280,
@@ -428,9 +525,7 @@ keeps every code (Aegean: the two uploaded files are byte-identical). Still to d
   longitude and depth, and every whole number is the rounding of the station's decimal latitude
   (123 cells); ST4 and ST6 from the station's other rows (39°52.012'N → 39.8669, 39°23.465'N →
   39.3911); ST20, which has two decimal values (36.1205, 36.1125), got 36.1125 as its sediment
-  rows 858–862 give (listed in the PO email as a guess). Local import: 647 → 628 parents. Paste
-  file: `data/work/spanish-latitude-O2004-O2280.txt` (or `-comma.txt` for a decimal-comma
-  locale). Remote pasted and verified identical to local, all numbers (2026-12-12). This likely explains many `coordinate_extent_over_5_km_review` flags in the index.
+  rows 858–862 give (listed in the PO email as a guess). Local import: 647 → 628 parents. Remote pasted and verified identical to local, all numbers (2026-12-12). This likely explains many `coordinate_extent_over_5_km_review` flags in the index.
 
 **Ready for the live site (2026-12-12).** All 10 templates (11 imports: Arctic once per campaign)
 pass on the local site with `data/work/import-samples.sh https://localhost`; every local file and
@@ -485,7 +580,7 @@ none triggered by the current files:
   enforced by any `[lints]` table (older gap).
 - Irish Sea Sample!B2 and B13 held several tags in one cell (B13 eight), so results tagged
   `ONE-BLUE-IE-01-A-C` (Analytical results (Water) uses it) would not match. **Fixed 2026-12-13**
-  locally (backup "(before tags)"): B2 = `ONE-BLUE-IE-01-A-C`, B13 = `ONE-BLUE-IE-01-SG`, each equal
+  locally: B2 = `ONE-BLUE-IE-01-A-C`, B13 = `ONE-BLUE-IE-01-SG`, each equal
   to its Sample Code; re-imported locally, datastore verified. Remote edited by the user and
   verified identical to the local file on all 14 sheets (2026-12-13). B13 also
   named `ONE-BLUE-IE-01-{A,B,C}-PIFAS` and `-{A,B}-NT`, which have no rows of their own (stations
