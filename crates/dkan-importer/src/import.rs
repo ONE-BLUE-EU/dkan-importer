@@ -9,12 +9,14 @@ use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_line
 use excel_core::anyhow::{self, Result};
 use excel_core::bioassay::{BioassayUnpivot, RESULT_VALUE_FIELD_NAME};
 use excel_core::master_index::{
-    CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, MasterIndex, STATION_ID_FIELD_NAME,
-    SUB_MATRIX_FIELD_NAME,
+    CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, MasterIndex, SEA_MAPPING_SHEET,
+    STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME, SeaMapping,
 };
 use excel_core::sample_code::{
-    CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
+    CodeColumns, LargestNumbers, Places, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME,
+    SOURCE_SAMPLE_CODE_FIELD_NAME,
 };
+use excel_core::serde_json::Value;
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -91,6 +93,10 @@ pub enum Campaign {
     /// The row's own Case study and Campaign code cells; every row is kept. See
     /// [`CampaignSource::Columns`].
     FromColumns,
+    /// No campaign and no station: the row's own Case study cell, its sea and its year; every
+    /// row is kept. See [`Places::Seas`]. Numbered after the Sample sheets of the Excel files
+    /// `after`, in that order, whose codes share prefixes with this file's.
+    FromSeas { after: Vec<String> },
 }
 
 /// How a wide sheet becomes one row per result
@@ -217,6 +223,8 @@ struct Reached<'a, D> {
     workbook: Vec<u8>,
     /// When given
     index: Option<MasterIndex>,
+    /// The Excel files to number after, with their paths; see [`Campaign::FromSeas`]
+    after: Vec<(String, Vec<u8>)>,
     /// Only shown when uploading
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
@@ -241,11 +249,12 @@ fn reach<'a, E: Environment>(
 ) -> std::result::Result<Reached<'a, E::Dkan>, Box<dyn std::error::Error>> {
     let (upload, base_url) = match &import.mode {
         Mode::Check { dictionary_file } => {
-            let (workbook, index) = read_inputs(import, environment)?;
+            let (workbook, index, after) = read_inputs(import, environment)?;
             return Ok(Reached {
                 destination: Destination::Checked,
                 workbook,
                 index,
+                after,
                 dataset_name: Name::NotRead("checking: no dataset".to_string()),
                 data_dictionary: read_dictionary_file(environment, dictionary_file),
             });
@@ -254,7 +263,7 @@ fn reach<'a, E: Environment>(
         Mode::Upload(upload) => (upload, upload.base_url.parse::<HttpsUrl>()?),
     };
     // Before asking for the password
-    let (workbook, index) = read_inputs(import, environment)?;
+    let (workbook, index, after) = read_inputs(import, environment)?;
     let dkan = environment.connect(base_url.clone(), &upload.username)?;
     // A bad login must stop the run before anything is written
     dkan.check_login()?;
@@ -272,16 +281,22 @@ fn reach<'a, E: Environment>(
         },
         workbook,
         index,
+        after,
         dataset_name,
         data_dictionary,
     })
 }
 
-/// The Excel file and the Master data index, when given: a wrong one stops the run
+/// The Excel file, the Master data index, when given, and the Excel files to number after, each
+/// with its path: one that cannot be read stops the run
+type Inputs = (Vec<u8>, Option<MasterIndex>, Vec<(String, Vec<u8>)>);
+
+/// The Excel file and the Master data index, when given, and the Excel files to number after: a
+/// wrong one stops the run
 fn read_inputs<E: Environment>(
     import: &Import,
     environment: &mut E,
-) -> std::result::Result<(Vec<u8>, Option<MasterIndex>), Box<dyn std::error::Error>> {
+) -> std::result::Result<Inputs, Box<dyn std::error::Error>> {
     // The Sample codes of one sheet are numbered together
     if import.index_file.is_some() && import.sheet_names.merged().is_some() {
         return Err(
@@ -302,7 +317,16 @@ fn read_inputs<E: Environment>(
             Some(MasterIndex::parse(&bytes)?)
         }
     };
-    Ok((workbook, index))
+    let mut after = Vec::new();
+    if let Campaign::FromSeas { after: paths } = &import.campaign {
+        for path in paths {
+            let bytes = environment.read_file(path).map_err(|e| {
+                format!("Cannot read the Excel file to number after \"{path}\": {e}")
+            })?;
+            after.push((path.clone(), bytes));
+        }
+    }
+    Ok((workbook, index, after))
 }
 
 /// The data dictionary in the file at `path`; see [`DataDictionary::from_item`]
@@ -446,6 +470,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         destination,
         workbook,
         index,
+        after,
         data_dictionary,
         ..
     } = reached?;
@@ -461,19 +486,30 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         None => None,
         Some(index) => {
             let titles = |name| field_title(&title_to_name_mapping, name, BY_INDEX);
-            let (sub_matrix, station) = (
-                titles(SUB_MATRIX_FIELD_NAME)?,
-                titles(STATION_ID_FIELD_NAME)?,
-            );
+            let sub_matrix = titles(SUB_MATRIX_FIELD_NAME)?;
             let (sample_code, sample_tag, source_sample_code) = (
                 titles(SAMPLE_CODE_FIELD_NAME)?,
                 titles(SAMPLE_TAG_FIELD_NAME)?,
                 titles(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
             );
+            let placing = match &import.campaign {
+                Campaign::OfStations(_) | Campaign::FromColumns => Placing::Stations {
+                    station: titles(STATION_ID_FIELD_NAME)?,
+                },
+                Campaign::FromSeas { .. } => match index.seas() {
+                    Some(seas) => Placing::Seas(seas.clone()),
+                    None => {
+                        return Err(format!(
+                            "The Master data index has no \"{SEA_MAPPING_SHEET}\" sheet, needed to make the Sample codes from the rows' seas."
+                        )
+                        .into());
+                    }
+                },
+            };
             Some(Normalise {
                 index,
                 sub_matrix,
-                station,
+                placing,
                 sample_code,
                 sample_tag,
                 source_sample_code,
@@ -494,6 +530,30 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         None | Some(Unpivoting::Chemistry(_)) => None,
     };
 
+    // Before this file's: the numbers its codes continue after
+    let mut numbered_after = LargestNumbers::new();
+    if let Some(Normalise {
+        placing: Placing::Seas(seas),
+        ..
+    }) = &normalise
+    {
+        for (path, workbook) in after {
+            let numbers = NumberAfter {
+                path: &path,
+                sheet_name: import.sheet_names.first(),
+                extra_columns_to: import.extra_columns_to.as_deref(),
+                seas,
+            }
+            .largest(workbook, &json_schema, normalise.as_ref(), &numbered_after)?;
+            log.info(&format!(
+                "✅ Sample codes numbered after those of \"{}\": {} parent sample(s)",
+                file_name(&path),
+                numbers.parents
+            ))?;
+            numbered_after = numbers.largest;
+        }
+    }
+
     let merged = import.sheet_names.merged();
     let mut sheets = Vec::new();
     for sheet_name in import.sheet_names.iter() {
@@ -513,8 +573,8 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         if let Some(field) = &import.extra_columns_to {
             builder = builder.extra_columns_to(field);
         }
-        if normalise.is_some() && import.campaign == Campaign::FromColumns {
-            builder = builder.hold_columns(&[CASE_STUDY_COLUMN, CAMPAIGN_CODE_COLUMN]);
+        if normalise.is_some() {
+            builder = builder.hold_columns(held_columns(&import.campaign));
         }
         let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
@@ -525,29 +585,39 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 matrix.count()
             ))?;
             log.notes(&matrix.lines())?;
-            let source = match import.campaign {
-                Campaign::OfStations(_) => CampaignSource::Stations,
-                Campaign::FromColumns => CampaignSource::Columns,
+            let stations;
+            let places = match &normalise.placing {
+                Placing::Seas(seas) => Places::Seas(seas),
+                Placing::Stations { station } => {
+                    let campaigns = match import.campaign {
+                        Campaign::FromColumns => CampaignSource::Columns,
+                        Campaign::OfStations(_) | Campaign::FromSeas { .. } => {
+                            CampaignSource::Stations
+                        }
+                    };
+                    stations = validator.assign_stations(
+                        &normalise.index,
+                        file_name(&import.excel_file),
+                        station,
+                        campaigns,
+                    )?;
+                    log.info(&stations.line())?;
+                    if let Campaign::OfStations(campaign) = &import.campaign {
+                        let kept = validator.keep_campaign(&stations, campaign.as_deref())?;
+                        log.notes(&kept.lines())?;
+                    }
+                    Places::Stations {
+                        stations: &stations.stations,
+                        campaigns,
+                    }
+                }
             };
-            let stations = validator.assign_stations(
-                &normalise.index,
-                file_name(&import.excel_file),
-                &normalise.station,
-                source,
+            let codes = validator.assign_sample_codes(
+                &matrix,
+                places,
+                normalise.columns(),
+                &numbered_after,
             )?;
-            log.info(&stations.line())?;
-            if let Campaign::OfStations(campaign) = &import.campaign {
-                let kept = validator.keep_campaign(&stations, campaign.as_deref())?;
-                log.notes(&kept.lines())?;
-            }
-            let columns = CodeColumns {
-                sample_code: &normalise.sample_code,
-                sample_tag: &normalise.sample_tag,
-                source_sample_code: &normalise.source_sample_code,
-                sub_matrix: &normalise.sub_matrix,
-                campaigns: source,
-            };
-            let codes = validator.assign_sample_codes(&matrix, &stations, columns)?;
             log.info(&codes.line())?;
         }
         sheets.push(validator);
@@ -641,10 +711,87 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
 struct Normalise {
     index: MasterIndex,
     sub_matrix: String,
-    station: String,
+    placing: Placing,
     sample_code: String,
     sample_tag: String,
     source_sample_code: String,
+}
+
+impl Normalise {
+    fn columns(&self) -> CodeColumns<'_> {
+        CodeColumns {
+            sample_code: &self.sample_code,
+            sample_tag: &self.sample_tag,
+            source_sample_code: &self.source_sample_code,
+            sub_matrix: &self.sub_matrix,
+        }
+    }
+}
+
+/// What a row's new Sample code is made with besides its case study and matrix
+enum Placing {
+    /// Its station, set in the field with this title
+    Stations { station: String },
+    /// Its sea, by the index's Sea mapping, and its year
+    Seas(SeaMapping),
+}
+
+/// The columns kept in the rows until their codes are given, though not dictionary fields
+fn held_columns(campaign: &Campaign) -> &'static [&'static str] {
+    match campaign {
+        Campaign::OfStations(_) => &[],
+        Campaign::FromColumns => &[CASE_STUDY_COLUMN, CAMPAIGN_CODE_COLUMN],
+        Campaign::FromSeas { .. } => &[CASE_STUDY_COLUMN],
+    }
+}
+
+/// An Excel file whose codes this file's are numbered after; see [`Campaign::FromSeas`]
+struct NumberAfter<'a> {
+    path: &'a str,
+    sheet_name: &'a str,
+    extra_columns_to: Option<&'a str>,
+    seas: &'a SeaMapping,
+}
+
+impl NumberAfter<'_> {
+    /// Its sheet's codes, numbered after `after`, as this file's are: refused when its rows cannot
+    /// all be given one
+    fn largest(
+        &self,
+        workbook: Vec<u8>,
+        schema: &Value,
+        normalise: Option<&Normalise>,
+        after: &LargestNumbers,
+    ) -> std::result::Result<excel_core::sample_code::SampleCodes, String> {
+        let refused = |why: String| {
+            format!(
+                "Cannot number the Sample codes after those of \"{}\": {why}",
+                self.path
+            )
+        };
+        let Some(normalise) = normalise else {
+            return Err(refused("no Master data index".to_string()));
+        };
+        let mut builder = ExcelValidatorBuilder::new(workbook, self.sheet_name, schema.clone())
+            .hold_columns(&[CASE_STUDY_COLUMN]);
+        if let Some(field) = self.extra_columns_to {
+            builder = builder.extra_columns_to(field);
+        }
+        let mut validator = builder.build().map_err(|e| refused(e.to_string()))?;
+        let matrix = validator
+            .normalise_matrix(&normalise.index, &normalise.sub_matrix)
+            .map_err(refused)?;
+        if let Some(problem) = matrix.problem() {
+            return Err(refused(problem));
+        }
+        let codes = validator
+            .assign_sample_codes(&matrix, Places::Seas(self.seas), normalise.columns(), after)
+            .map_err(refused)?;
+        match codes.problem() {
+            Some(problem) => Err(refused(problem)),
+            None => Ok(codes),
+        }
+    }
 }
 
 /// What fills in the fields [`field_title`] looks for, to say why each is needed

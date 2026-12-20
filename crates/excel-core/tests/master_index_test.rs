@@ -1608,3 +1608,117 @@ mod assign_stations {
         }
     }
 }
+
+mod sea_mapping {
+    use super::*;
+    use excel_core::master_index::SeaMapping;
+
+    pub(crate) fn sea_rows() -> Vec<Vec<Cell>> {
+        vec![
+            vec![Text("Code"), Text("Sea name"), Text("MSFD code")],
+            vec![Text("BLS"), Text("Balearic Sea"), Text("MWE")],
+            vec![Text("CAD"), Text("Gulf of Cádiz"), Text("ABI")],
+        ]
+    }
+
+    fn index_with_seas(seas: &[Vec<Cell>]) -> Vec<u8> {
+        test_workbook_with_sheets(&[
+            ("Matrix mapping", &matrix_rows()),
+            ("Stations", &stations_rows()),
+            ("Station mapping", &mapping_rows()),
+            ("Sea mapping", seas),
+        ])
+    }
+
+    fn with_sea_row(row: Vec<Cell>) -> Vec<u8> {
+        let mut seas = sea_rows();
+        seas.push(row);
+        index_with_seas(&seas)
+    }
+
+    #[test]
+    fn seas_are_read_and_found_ignoring_capitals_and_surrounding_spaces() {
+        let index = MasterIndex::parse(&index_with_seas(&sea_rows())).unwrap();
+
+        let seas = index.seas().unwrap();
+        assert_eq!(seas.code("Balearic Sea"), Some("BLS"));
+        assert_eq!(seas.code("  gulf of cádiz "), Some("CAD"));
+        assert_eq!(seas.code("Gulf of Cadiz"), None);
+        let expected = "Master data index: 3 Sample matrix value(s), 4 station(s), 2 Station mapping row(s), 2 sea(s)";
+        assert_eq!(index.summary(), expected);
+    }
+
+    #[test]
+    fn an_index_without_the_sheet_has_no_seas() {
+        assert_eq!(valid_index().seas(), None);
+    }
+
+    #[test]
+    fn a_sea_written_twice_with_the_same_code_is_one_entry() {
+        let index = MasterIndex::parse(&with_sea_row(vec![
+            Text("BLS"),
+            Text("balearic sea"),
+            Empty,
+        ]))
+        .unwrap();
+        assert_eq!(index.seas().map(SeaMapping::len), Some(2));
+    }
+
+    #[test]
+    fn a_sea_given_two_codes_is_refused() {
+        let problems = refused(&with_sea_row(vec![
+            Text("BAL"),
+            Text("Balearic sea"),
+            Empty,
+        ]));
+        let expected = "Sea mapping!A4: the sea \"Balearic sea\" is given the codes \"BLS\" and \"BAL\" (capitals and surrounding spaces are ignored).";
+        assert_eq!(problems, vec![expected.to_string()]);
+    }
+
+    #[test]
+    fn a_code_that_is_not_capital_letters_and_digits_is_refused() {
+        let problems = refused(&with_sea_row(vec![
+            Text("Lig"),
+            Text("Ligurian Sea"),
+            Empty,
+        ]));
+        let expected = "Sea mapping!A4: the sea code \"Lig\" is not capital letters and digits.";
+        assert_eq!(problems, vec![expected.to_string()]);
+    }
+
+    #[test]
+    fn a_row_without_code_or_name_is_refused() {
+        let problems = refused(&with_sea_row(vec![
+            Empty,
+            Text("Ligurian Sea"),
+            Text("MWE"),
+        ]));
+        assert_eq!(
+            problems,
+            vec!["Sea mapping!A4 (Code) is blank.".to_string()]
+        );
+        let problems = refused(&with_sea_row(vec![Text("LIG"), Empty, Text("MWE")]));
+        assert_eq!(
+            problems,
+            vec!["Sea mapping!B4 (Sea name) is blank.".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_sheet_without_its_columns_is_refused() {
+        let problems = refused(&index_with_seas(&[vec![Text("Code"), Text("Name")]]));
+        let expected = "Sea mapping: the column(s) \"Sea name\" are missing.";
+        assert_eq!(problems, vec![expected.to_string()]);
+    }
+
+    #[test]
+    fn a_mapping_from_pairs_is_refused_as_the_sheet_is() {
+        assert_eq!(
+            SeaMapping::new([("Balearic Sea", "BLS")])
+                .map(|s| s.code("balearic sea").map(String::from)),
+            Ok(Some("BLS".to_string()))
+        );
+        let refused = SeaMapping::new([("Balearic Sea", "BLS"), ("Balearic Sea", "BAL")]);
+        assert!(refused.is_err());
+    }
+}

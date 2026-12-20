@@ -1661,15 +1661,17 @@ impl ExcelValidator {
     pub fn assign_sample_codes(
         &mut self,
         matrix: &crate::master_index::MatrixNormalised,
-        stations: &crate::master_index::StationsAssigned,
+        places: crate::sample_code::Places<'_>,
         columns: crate::sample_code::CodeColumns<'_>,
+        after: &crate::sample_code::LargestNumbers,
     ) -> std::result::Result<crate::sample_code::SampleCodes, String> {
         let outcome = crate::sample_code::assign_sample_codes(
             &mut self.headers,
             &mut self.rows,
             &matrix.matrix_codes,
-            &stations.stations,
+            places,
             columns,
+            after,
         );
         // Read: the field the extra columns moved into keeps them
         let held = std::mem::take(&mut self.held);

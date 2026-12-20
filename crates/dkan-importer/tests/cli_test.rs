@@ -463,6 +463,57 @@ fn codes_from_columns_with_campaign_is_refused() {
     );
 }
 
+/// The Sea mapping is in the index
+#[test]
+fn codes_from_seas_without_index_is_refused() {
+    let output = run(&["--codes-from-seas"]);
+
+    assert_usage_error(
+        &output,
+        "the following required arguments were not provided:\n  --index",
+    );
+}
+
+/// Each says where the codes come from: only one can
+#[test]
+fn codes_from_seas_with_codes_from_columns_or_campaign_is_refused() {
+    for (other, value) in [
+        ("--codes-from-columns", None),
+        ("--campaign", Some("ARC23")),
+    ] {
+        let mut arguments = vec![
+            "--index",
+            "Master data index.xlsx",
+            "--codes-from-seas",
+            other,
+        ];
+        arguments.extend(value);
+
+        let output = run(&arguments);
+
+        assert_usage_error(
+            &output,
+            &format!("the argument '--codes-from-seas' cannot be used with '{other}"),
+        );
+    }
+}
+
+/// Only codes made from the seas are numbered after another file's
+#[test]
+fn number_after_without_codes_from_seas_is_refused() {
+    let output = run(&[
+        "--index",
+        "Master data index.xlsx",
+        "--number-after",
+        "first.xlsx",
+    ]);
+
+    assert_usage_error(
+        &output,
+        "the following required arguments were not provided:\n  --codes-from-seas",
+    );
+}
+
 /// The index normalises Sample sheets; an unpivoted sheet holds analytical results
 #[test]
 fn index_with_unpivot_is_refused() {

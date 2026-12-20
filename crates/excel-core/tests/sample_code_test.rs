@@ -1,7 +1,9 @@
 //! The new Sample code: the parent samples and their numbers.
 
 use excel_core::master_index::{CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, Station};
-use excel_core::sample_code::{CodeColumns, SampleCodes, assign_sample_codes, key_text};
+use excel_core::sample_code::{
+    CodeColumns, LargestNumbers, Places, SampleCodes, assign_sample_codes, key_text,
+};
 use excel_core::serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -12,8 +14,20 @@ const COLUMNS: CodeColumns<'static> = CodeColumns {
     sample_tag: "Sample Tag",
     source_sample_code: SOURCE,
     sub_matrix: SUB,
-    campaigns: CampaignSource::Stations,
 };
+
+/// The rows' stations, their case study and campaign the stations'
+fn at(stations: &BTreeMap<usize, Station>) -> Places<'_> {
+    Places::Stations {
+        stations,
+        campaigns: CampaignSource::Stations,
+    }
+}
+
+/// No numbers to continue after
+fn fresh() -> LargestNumbers {
+    LargestNumbers::new()
+}
 
 fn station(id: &str, campaign: Option<&str>) -> Station {
     Station {
@@ -77,7 +91,15 @@ fn assign_with(
     matrix_codes: &BTreeMap<usize, String>,
     stations: &BTreeMap<usize, Station>,
 ) -> SampleCodes {
-    assign_sample_codes(&mut headers(), rows, matrix_codes, stations, COLUMNS).unwrap()
+    assign_sample_codes(
+        &mut headers(),
+        rows,
+        matrix_codes,
+        at(stations),
+        COLUMNS,
+        &fresh(),
+    )
+    .unwrap()
 }
 
 /// The given column of each row, by row number
@@ -234,7 +256,15 @@ fn the_templates_sample_code_is_kept_in_its_own_column_after_the_code() {
     ];
     let (matrix_codes, stations) = seawater_at_st01(&rows);
 
-    assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS).unwrap();
+    assign_sample_codes(
+        &mut headers,
+        &mut rows,
+        &matrix_codes,
+        at(&stations),
+        COLUMNS,
+        &fresh(),
+    )
+    .unwrap();
 
     let expected = vec![
         (2, json!("OBM_ST01_1")),
@@ -386,8 +416,14 @@ fn a_sheet_without_a_sample_code_or_tag_column_is_refused() {
         let mut rows = vec![row(2, json!("A"), "A", 5.0)];
         let (matrix_codes, stations) = seawater_at_st01(&rows);
 
-        let refused =
-            assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS);
+        let refused = assign_sample_codes(
+            &mut headers,
+            &mut rows,
+            &matrix_codes,
+            at(&stations),
+            COLUMNS,
+            &fresh(),
+        );
 
         let expected = format!(
             "The sheet has no \"{missing}\" column, needed to give the rows their new Sample code."
@@ -409,7 +445,14 @@ fn a_sheet_without_a_column_telling_parents_apart_is_refused() {
     let before = rows.clone();
     let (matrix_codes, stations) = seawater_at_st01(&rows);
 
-    let refused = assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS);
+    let refused = assign_sample_codes(
+        &mut headers,
+        &mut rows,
+        &matrix_codes,
+        at(&stations),
+        COLUMNS,
+        &fresh(),
+    );
 
     let expected = "The sheet has no \"Latitude\", \"Depth (m)\" column(s), needed to tell apart the parent samples of rows with different Sample Codes.";
     assert_eq!(refused, Err(expected.to_string()));
@@ -431,7 +474,15 @@ fn the_sub_matrix_and_source_columns_are_found_whatever_their_required_marker() 
     rows[1].1.insert(sub.clone(), json!("bottom"));
     let (matrix_codes, stations) = seawater_at_st01(&rows);
 
-    assign_sample_codes(&mut headers, &mut rows, &matrix_codes, &stations, COLUMNS).unwrap();
+    assign_sample_codes(
+        &mut headers,
+        &mut rows,
+        &matrix_codes,
+        at(&stations),
+        COLUMNS,
+        &fresh(),
+    )
+    .unwrap();
 
     assert_eq!(codes(&rows), vec![(2, code(1)), (3, code(2))]);
     assert_eq!(
@@ -447,7 +498,7 @@ fn the_log_line_counts_rows_and_parents() {
     let outcome = SampleCodes {
         rows: 4,
         parents: 3,
-        problems: Vec::new(),
+        ..SampleCodes::default()
     };
 
     assert_eq!(
@@ -459,10 +510,13 @@ fn the_log_line_counts_rows_and_parents() {
 mod from_columns {
     use super::*;
 
-    const BY_COLUMNS: CodeColumns<'static> = CodeColumns {
-        campaigns: CampaignSource::Columns,
-        ..COLUMNS
-    };
+    /// The rows' stations, their case study and campaign the rows' own cells
+    fn by_columns(stations: &BTreeMap<usize, Station>) -> Places<'_> {
+        Places::Stations {
+            stations,
+            campaigns: CampaignSource::Columns,
+        }
+    }
 
     /// The sheet's columns, with "Case study" and "Campaign code"
     fn headers_with_columns() -> Vec<String> {
@@ -498,8 +552,9 @@ mod from_columns {
             &mut headers_with_columns(),
             rows,
             &matrix_codes,
-            &stations,
-            BY_COLUMNS,
+            by_columns(&stations),
+            COLUMNS,
+            &fresh(),
         )
         .unwrap()
     }
@@ -540,8 +595,9 @@ mod from_columns {
             &mut headers_with_columns(),
             &mut rows,
             &matrix_codes,
-            &stations,
+            at(&stations),
             COLUMNS,
+            &fresh(),
         )
         .unwrap();
 
@@ -615,8 +671,9 @@ mod from_columns {
             &mut headers,
             &mut rows,
             &matrix_codes,
-            &stations,
-            BY_COLUMNS,
+            by_columns(&stations),
+            COLUMNS,
+            &fresh(),
         )
         .unwrap();
 
@@ -644,8 +701,9 @@ mod from_columns {
                 &mut headers,
                 &mut rows,
                 &matrix_codes,
-                &stations,
-                BY_COLUMNS,
+                by_columns(&stations),
+                COLUMNS,
+                &fresh(),
             );
 
             let expected = format!(
@@ -653,5 +711,371 @@ mod from_columns {
             );
             assert_eq!(refused, Err(expected));
         }
+    }
+}
+
+mod from_seas {
+    use super::*;
+    use excel_core::master_index::SeaMapping;
+    use excel_core::sample_code::SEA_COLUMN;
+
+    fn seas() -> SeaMapping {
+        SeaMapping::new([
+            ("Balearic Sea", "BLS"),
+            ("Aegean Sea", "AEG"),
+            ("North Adriatic", "NAD"),
+        ])
+        .unwrap()
+    }
+
+    /// The sheet's columns, with "Case study" and "Name of sea*"
+    fn headers_with_seas() -> Vec<String> {
+        let mut headers = headers();
+        headers.push(CASE_STUDY_COLUMN.to_string());
+        headers.push(format!("{SEA_COLUMN}*"));
+        headers
+    }
+
+    /// `row` of that case study, sea and Date of sampling start
+    fn of(
+        mut row: (usize, Map<String, Value>),
+        case_study: Value,
+        sea: Value,
+        date: &str,
+    ) -> (usize, Map<String, Value>) {
+        row.1.insert(CASE_STUDY_COLUMN.to_string(), case_study);
+        row.1.insert(format!("{SEA_COLUMN}*"), sea);
+        row.1
+            .insert("Date of sampling start".to_string(), json!(date));
+        row
+    }
+
+    /// Every row a biota sample
+    fn biota(rows: &Rows) -> BTreeMap<usize, String> {
+        rows.iter().map(|(n, _)| (*n, "BIO".to_string())).collect()
+    }
+
+    fn assign_after(rows: &mut Rows, after: &LargestNumbers) -> SampleCodes {
+        let seas = seas();
+        let matrix_codes = biota(rows);
+        assign_sample_codes(
+            &mut headers_with_seas(),
+            rows,
+            &matrix_codes,
+            Places::Seas(&seas),
+            COLUMNS,
+            after,
+        )
+        .unwrap()
+    }
+
+    fn assign_by_seas(rows: &mut Rows) -> SampleCodes {
+        assign_after(rows, &fresh())
+    }
+
+    /// As the Biota files: no station, the place is the sea and the year
+    #[test]
+    fn the_code_is_the_case_study_the_seas_code_and_the_year() {
+        let mut rows = vec![
+            of(
+                row(2, json!("A"), "A", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04 00:00:00",
+            ),
+            of(
+                row(3, json!("B"), "B", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2025-07-04 00:00:00",
+            ),
+            of(
+                row(4, json!("C"), "C", 5.0),
+                json!("C02"),
+                json!(" aegean sea "),
+                "2025-07-04",
+            ),
+            of(
+                row(5, json!("D"), "D", 7.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04 00:00:00",
+            ),
+        ];
+
+        let outcome = assign_by_seas(&mut rows);
+
+        let expected = vec![
+            (2, json!("ONE-BLUE_C01_BLS24_BIO_000001")),
+            (3, json!("ONE-BLUE_C01_BLS25_BIO_000001")),
+            (4, json!("ONE-BLUE_C02_AEG25_BIO_000001")),
+            (5, json!("ONE-BLUE_C01_BLS24_BIO_000002")),
+        ];
+        assert_eq!(codes(&rows), expected);
+        assert_eq!((outcome.rows, outcome.parents), (4, 4));
+        assert_eq!(outcome.problem(), None);
+        let largest = LargestNumbers::from([
+            ("ONE-BLUE_C01_BLS24_BIO".to_string(), 2),
+            ("ONE-BLUE_C01_BLS25_BIO".to_string(), 1),
+            ("ONE-BLUE_C02_AEG25_BIO".to_string(), 1),
+        ]);
+        assert_eq!(outcome.largest, largest);
+    }
+
+    /// Another workbook's codes share the prefix: the numbers go on after its
+    #[test]
+    fn numbering_continues_after_the_numbers_given() {
+        let mut rows = vec![
+            of(
+                row(2, json!("A"), "A", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(3, json!("B"), "B", 5.0),
+                json!("C01"),
+                json!("Aegean Sea"),
+                "2024-07-04",
+            ),
+        ];
+        let after = LargestNumbers::from([
+            ("ONE-BLUE_C01_BLS24_BIO".to_string(), 45),
+            ("ONE-BLUE_C01_SIC24_BIO".to_string(), 30),
+        ]);
+
+        let outcome = assign_after(&mut rows, &after);
+
+        let expected = vec![
+            (2, json!("ONE-BLUE_C01_BLS24_BIO_000046")),
+            (3, json!("ONE-BLUE_C01_AEG24_BIO_000001")),
+        ];
+        assert_eq!(codes(&rows), expected);
+        let largest = LargestNumbers::from([
+            ("ONE-BLUE_C01_AEG24_BIO".to_string(), 1),
+            ("ONE-BLUE_C01_BLS24_BIO".to_string(), 46),
+            ("ONE-BLUE_C01_SIC24_BIO".to_string(), 30),
+        ]);
+        assert_eq!(outcome.largest, largest);
+    }
+
+    /// The same numbers continue a station's codes too
+    #[test]
+    fn numbering_after_works_for_stations_too() {
+        let mut rows = vec![row(2, json!("A"), "A", 5.0)];
+        let (matrix_codes, stations) = seawater_at_st01(&rows);
+        let after = LargestNumbers::from([("ONE-BLUE_C01_ESP25_ST01_SW".to_string(), 9)]);
+
+        assign_sample_codes(
+            &mut headers(),
+            &mut rows,
+            &matrix_codes,
+            at(&stations),
+            COLUMNS,
+            &after,
+        )
+        .unwrap();
+
+        assert_eq!(codes(&rows), vec![(2, code(10))]);
+    }
+
+    /// A same Sample Code is one parent in a case study only, whatever its sea
+    #[test]
+    fn rows_sharing_a_sample_code_in_two_seas_stop_the_run() {
+        let mut rows = vec![
+            of(
+                row(2, json!("X1"), "A", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(3, json!("X1"), "B", 5.0),
+                json!("C01"),
+                json!("Aegean Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(4, json!("X1"), "C", 5.0),
+                json!("C02"),
+                json!("Aegean Sea"),
+                "2024-07-04",
+            ),
+        ];
+        let before = rows.clone();
+
+        let outcome = assign_by_seas(&mut rows);
+
+        let expected = "These rows share a Sample Code, so they are one parent sample, but they have different case studies, seas, years or matrices: row(s) 2-3";
+        assert_eq!(outcome.problems, vec![expected.to_string()]);
+        assert_eq!(rows, before);
+        assert_eq!(outcome.largest, LargestNumbers::new());
+    }
+
+    #[test]
+    fn every_row_that_cannot_be_given_a_code_is_named() {
+        let mut rows = vec![
+            of(
+                row(2, json!("A"), "A", 5.0),
+                Value::Null,
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(3, json!("B"), "B", 5.0),
+                json!("C 01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(4, json!("C"), "C", 5.0),
+                json!("C01"),
+                json!("  "),
+                "2024-07-04",
+            ),
+            of(
+                row(5, json!("D"), "D", 5.0),
+                json!("C01"),
+                json!("Adriatic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(6, json!("E"), "E", 5.0),
+                json!("C01"),
+                json!("Adriatic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(7, json!("F"), "F", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "04/07/2024",
+            ),
+            of(
+                row(8, json!("G"), "G", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+        ];
+        let before = rows.clone();
+
+        let outcome = assign_by_seas(&mut rows);
+
+        let expected = vec![
+            "No Case study: row(s) 2".to_string(),
+            "The Case study is not letters and digits only: row(s) 3".to_string(),
+            "No Name of sea: row(s) 4".to_string(),
+            "The Name of sea \"Adriatic Sea\" is not in the Sea mapping of the Master data index: row(s) 5-6".to_string(),
+            "The Date of sampling start does not begin with a year: row(s) 7".to_string(),
+        ];
+        assert_eq!(outcome.problems, expected);
+        assert_eq!(rows, before);
+    }
+
+    #[test]
+    fn a_sheet_without_case_study_or_sea_column_is_refused() {
+        let seas = seas();
+        for missing in [CASE_STUDY_COLUMN, SEA_COLUMN] {
+            let mut headers: Vec<String> = headers_with_seas()
+                .into_iter()
+                .filter(|h| h.trim_end_matches('*') != missing)
+                .collect();
+            let mut rows = vec![of(
+                row(2, json!("A"), "A", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            )];
+            let matrix_codes = biota(&rows);
+
+            let refused = assign_sample_codes(
+                &mut headers,
+                &mut rows,
+                &matrix_codes,
+                Places::Seas(&seas),
+                COLUMNS,
+                &fresh(),
+            );
+
+            let expected = format!(
+                "The sheet has no \"{missing}\" column, needed to give the rows their new Sample code."
+            );
+            assert_eq!(refused, Err(expected));
+        }
+    }
+
+    /// As the Biota files: each row with its own Sample Code is an organism of its own, even
+    /// caught at the same place and time (rule 2 is for seawater sub-samples); the same Sample
+    /// Code is still one sample
+    #[test]
+    fn rows_with_different_sample_codes_at_the_same_place_and_date_are_different_parents() {
+        let mut rows = vec![
+            of(
+                row(2, json!("BAL01"), "BAL01", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-09-25",
+            ),
+            of(
+                row(3, json!("BAL02"), "BAL02", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-09-25",
+            ),
+            of(
+                row(4, json!("BAL02"), "BAL02b", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-09-25",
+            ),
+        ];
+
+        let outcome = assign_by_seas(&mut rows);
+
+        let expected = vec![
+            (2, json!("ONE-BLUE_C01_BLS24_BIO_000001")),
+            (3, json!("ONE-BLUE_C01_BLS24_BIO_000002")),
+            (4, json!("ONE-BLUE_C01_BLS24_BIO_000002")),
+        ];
+        assert_eq!(codes(&rows), expected);
+        assert_eq!((outcome.rows, outcome.parents), (3, 2));
+    }
+
+    /// Rows whose matrix the index says is not a sample get no code
+    #[test]
+    fn a_row_without_matrix_code_gets_no_code() {
+        let mut rows = vec![
+            of(
+                row(2, json!("A"), "A", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+            of(
+                row(3, json!("B"), "B", 5.0),
+                json!("C01"),
+                json!("Balearic Sea"),
+                "2024-07-04",
+            ),
+        ];
+        let seas = seas();
+        let matrix_codes = BTreeMap::from([(3, "BIO".to_string())]);
+
+        let outcome = assign_sample_codes(
+            &mut headers_with_seas(),
+            &mut rows,
+            &matrix_codes,
+            Places::Seas(&seas),
+            COLUMNS,
+            &fresh(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            codes(&rows),
+            vec![(2, json!("A")), (3, json!("ONE-BLUE_C01_BLS24_BIO_000001"))]
+        );
+        assert_eq!(outcome.rows, 1);
     }
 }

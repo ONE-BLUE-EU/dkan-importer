@@ -132,6 +132,8 @@ struct FakeEnvironment {
     index: Option<Vec<u8>>,
     /// The bytes of the data dictionary file at [`DICTIONARY_PATH`]; `None` when it cannot be read
     dictionary_file: Option<Vec<u8>>,
+    /// Other Excel files, by path, such as those to number after
+    others: Vec<(String, Vec<u8>)>,
     /// Handed over once, on connecting
     dkan: Option<FakeDkan>,
     /// The base URL and user of each connection
@@ -148,6 +150,9 @@ impl Environment for FakeEnvironment {
     type Dkan = FakeDkan;
 
     fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        if let Some((_, bytes)) = self.others.iter().find(|(p, _)| p == path) {
+            return Ok(bytes.clone());
+        }
         let file = match path {
             INDEX_PATH => &self.index,
             DICTIONARY_PATH => &self.dictionary_file,
@@ -256,6 +261,7 @@ fn environment(excel: Vec<u8>, dkan: FakeDkan) -> FakeEnvironment {
         excel: Some(excel),
         index: None,
         dictionary_file: None,
+        others: Vec::new(),
         dkan: Some(dkan),
         connections: Vec::new(),
         error_log: Vec::new(),
@@ -1862,4 +1868,243 @@ fn a_check_stops_on_an_unreadable_excel_file_before_reading_the_dictionary_file(
     assert_eq!(outcome.error.as_deref(), Some(expected));
     let top = check_header("(not read: the run stopped before reading the data dictionary file)");
     assert!(outcome.log.starts_with(&top), "{}", outcome.log);
+}
+
+mod codes_from_seas {
+    use super::*;
+
+    /// The Biota index, with a Sea mapping
+    fn sea_index_workbook() -> Vec<u8> {
+        test_workbook_with_sheets(&[
+            (
+                "Matrix mapping",
+                &[
+                    vec![
+                        Text("Sample matrix"),
+                        Text("matrix"),
+                        Text("matrix_code"),
+                        Text("submatrix"),
+                    ],
+                    vec![Text("biota"), Text("Biota"), Text("BIO"), Empty],
+                ],
+            ),
+            (
+                "Stations",
+                &[vec![
+                    Text("station_id"),
+                    Text("case_study_code"),
+                    Text("campaign_code"),
+                    Text("source_station_labels"),
+                ]],
+            ),
+            (
+                "Station mapping",
+                &[vec![
+                    Text("source_file"),
+                    Text("row_start"),
+                    Text("row_end"),
+                    Text("campaign_code"),
+                    Text("station_id"),
+                ]],
+            ),
+            (
+                "Sea mapping",
+                &[
+                    vec![Text("Code"), Text("Sea name")],
+                    vec![Text("BLS"), Text("Balearic Sea")],
+                    vec![Text("AEG"), Text("Aegean Sea")],
+                ],
+            ),
+        ])
+    }
+
+    /// As the PO's Biota workbooks: tag, case study, sea and date of each row
+    fn sea_sheet(rows: &[[&'static str; 4]]) -> Vec<u8> {
+        let mut sheet = vec![vec![
+            Text("Sample Tag"),
+            Text("Sample Code"),
+            Text("Station Label *"),
+            Text("Sample matrix *"),
+            Text("Date of sampling start *"),
+            Text("Latitude"),
+            Text("Longitude"),
+            Text("Depth (m)"),
+            Text("Name of sea*"),
+            Text("Case study"),
+        ]];
+        sheet.extend(rows.iter().map(|[tag, case_study, sea, date]| {
+            vec![
+                Text(tag),
+                Text(tag),
+                Text("Pantaleu"),
+                Text("biota"),
+                Text(date),
+                Number(39.57695),
+                Number(2.348687),
+                Empty,
+                Text(sea),
+                Text(case_study),
+            ]
+        }));
+        test_workbook(&sheet)
+    }
+
+    /// The dictionary has the sea, not the case study, which --extra-columns-to moves
+    fn sea_environment(sheet: Vec<u8>) -> FakeEnvironment {
+        let mut environment = index_environment(sheet, None);
+        environment.index = Some(sea_index_workbook());
+        let fields = environment
+            .dkan
+            .as_mut()
+            .unwrap()
+            .dictionary
+            .get_mut("fields")
+            .and_then(Value::as_array_mut)
+            .unwrap();
+        fields.push(json!({"name": "name_of_sea", "title": "Name of sea*", "type": "string"}));
+        fields.push(json!({"name": "remark_1", "title": "Remark 1", "type": "string"}));
+        environment
+    }
+
+    fn seas_import(after: &[&str]) -> Import {
+        Import {
+            campaign: Campaign::FromSeas {
+                after: after.iter().map(|p| p.to_string()).collect(),
+            },
+            extra_columns_to: Some("Remark 1".to_string()),
+            ..import_with_index()
+        }
+    }
+
+    /// Each row's code is its case study, its sea's code and its year; no station is looked for
+    #[test]
+    fn each_row_takes_its_case_study_sea_and_year() {
+        let sheet = sea_sheet(&[
+            ["T1", "C01", "Balearic Sea", "2024-05-10"],
+            ["T2", "C01", "Aegean Sea", "2025-05-10"],
+        ]);
+
+        let outcome = run_import(&seas_import(&[]), sea_environment(sheet));
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let csv = &outcome.saved_csv.first().unwrap().1;
+        assert!(
+            csv.contains("T1,ONE-BLUE_C01_BLS24_BIO_000001,T1,"),
+            "{csv}"
+        );
+        assert!(
+            csv.contains("T2,ONE-BLUE_C01_AEG25_BIO_000001,T2,"),
+            "{csv}"
+        );
+        assert!(
+            outcome
+                .log
+                .contains("✅ Sample code given to 2 row(s), in 2 parent sample(s)\n"),
+            "{}",
+            outcome.log
+        );
+        assert!(!outcome.log.contains("Station found"), "{}", outcome.log);
+        let header = csv.lines().next().unwrap_or_default();
+        assert!(!header.contains("Case study"), "{header}");
+        let remark = r#""{""Case study"":""C01""}""#;
+        assert!(
+            csv.lines().nth(1).unwrap_or_default().ends_with(remark),
+            "{csv}"
+        );
+    }
+
+    /// The numbers go on after those of the files given, in their order
+    #[test]
+    fn the_codes_are_numbered_after_the_files_given() {
+        let sheet = sea_sheet(&[["T9", "C01", "Balearic Sea", "2024-05-10"]]);
+        let mut environment = sea_environment(sheet);
+        environment.others = vec![
+            (
+                "first.xlsx".to_string(),
+                sea_sheet(&[
+                    ["F1", "C01", "Balearic Sea", "2024-01-01"],
+                    ["F2", "C01", "Balearic Sea", "2024-01-02"],
+                ]),
+            ),
+            (
+                "second.xlsx".to_string(),
+                sea_sheet(&[["S1", "C01", "Balearic Sea", "2024-02-01"]]),
+            ),
+        ];
+
+        let outcome = run_import(&seas_import(&["first.xlsx", "second.xlsx"]), environment);
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let csv = &outcome.saved_csv.first().unwrap().1;
+        assert!(
+            csv.contains("T9,ONE-BLUE_C01_BLS24_BIO_000004,T9,"),
+            "{csv}"
+        );
+        let logged = "✅ Sample codes numbered after those of \"first.xlsx\": 2 parent sample(s)
+✅ Sample codes numbered after those of \"second.xlsx\": 1 parent sample(s)
+";
+        assert!(outcome.log.contains(logged), "{}", outcome.log);
+    }
+
+    #[test]
+    fn a_file_to_number_after_whose_rows_cannot_all_be_coded_stops_the_run() {
+        let sheet = sea_sheet(&[["T9", "C01", "Balearic Sea", "2024-05-10"]]);
+        let mut environment = sea_environment(sheet);
+        environment.others = vec![(
+            "first.xlsx".to_string(),
+            sea_sheet(&[["F1", "C01", "Adriatic Sea", "2024-01-01"]]),
+        )];
+
+        let outcome = run_import(&seas_import(&["first.xlsx"]), environment);
+
+        let expected = "Cannot number the Sample codes after those of \"first.xlsx\": Some rows cannot be given a Sample code. Correct the rows or the Master data index and try again:
+  The Name of sea \"Adriatic Sea\" is not in the Sea mapping of the Master data index: row(s) 2";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.saved_csv.is_empty());
+    }
+
+    #[test]
+    fn a_row_whose_sea_is_not_in_the_mapping_stops_the_run() {
+        let sheet = sea_sheet(&[
+            ["T1", "C01", "Balearic Sea", "2024-05-10"],
+            ["T2", "C01", "Adriatic Sea", "2024-05-10"],
+        ]);
+
+        let outcome = run_import(&seas_import(&[]), sea_environment(sheet));
+
+        let error = outcome.error.unwrap_or_default();
+        let expected = "The Name of sea \"Adriatic Sea\" is not in the Sea mapping of the Master data index: row(s) 3";
+        assert!(error.contains(expected), "{error}");
+        assert!(outcome.saved_csv.is_empty());
+    }
+
+    #[test]
+    fn an_index_without_sea_mapping_stops_the_run_before_reading_the_sheet() {
+        let sheet = sea_sheet(&[["T1", "C01", "Balearic Sea", "2024-05-10"]]);
+        let mut environment = sea_environment(sheet);
+        environment.index = Some(biota_index_workbook());
+
+        let outcome = run_import(&seas_import(&[]), environment);
+
+        let expected = "The Master data index has no \"Sea mapping\" sheet, needed to make the Sample codes from the rows' seas.";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.saved_csv.is_empty());
+    }
+
+    #[test]
+    fn a_file_to_number_after_that_cannot_be_read_stops_the_run() {
+        let sheet = sea_sheet(&[["T1", "C01", "Balearic Sea", "2024-05-10"]]);
+        let mut environment = sea_environment(sheet);
+        environment.excel = None;
+        environment.others = vec![(
+            "samples.xlsx".to_string(),
+            sea_sheet(&[["T1", "C01", "Balearic Sea", "2024-05-10"]]),
+        )];
+
+        let outcome = run_import(&seas_import(&["missing.xlsx"]), environment);
+
+        let expected =
+            "Cannot read the Excel file to number after \"missing.xlsx\": no file missing.xlsx";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+    }
 }

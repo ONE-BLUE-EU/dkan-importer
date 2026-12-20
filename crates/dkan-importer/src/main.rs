@@ -336,6 +336,39 @@ struct Args {
         verbatim_doc_comment
     )]
     codes_from_columns: bool,
+
+    /// With --index: make each row's new Sample code from its own "Case study" cell, the code
+    /// of its "Name of sea" in the index's Sea mapping sheet, and the year of its Date of
+    /// sampling start, as ONE-BLUE_C01_BLS25_BIO_000001, for the Biota templates, whose
+    /// samples have no station: no station is set. A row whose case study is blank or not
+    /// letters and digits only, whose sea is blank or not in the Sea mapping, or whose date
+    /// does not begin with a year, stops the run, listing its rows.
+    ///
+    /// Example:
+    ///   dkan-importer ... --index "Master data index.xlsx" --codes-from-seas
+    #[arg(
+        long,
+        requires = "index",
+        conflicts_with_all = ["campaign", "codes_from_columns"],
+        verbatim_doc_comment
+    )]
+    codes_from_seas: bool,
+
+    /// With --codes-from-seas: number the codes after those of the same sheet of this Excel
+    /// file, made the same way, when the two files' codes share prefixes (the same case study,
+    /// sea and year). Repeat it for several files, in the order they are numbered in: the
+    /// same files in the same order always give the same codes. A file whose rows cannot all
+    /// be given a code stops the run.
+    ///
+    /// Example, the third of three files:
+    ///   dkan-importer ... --codes-from-seas --number-after first.xlsx --number-after second.xlsx
+    #[arg(
+        long,
+        value_name = "EXCEL_FILE",
+        requires = "codes_from_seas",
+        verbatim_doc_comment
+    )]
+    number_after: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -412,7 +445,11 @@ fn main() -> ExitCode {
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
         index_file: arguments.index,
-        campaign: if arguments.codes_from_columns {
+        campaign: if arguments.codes_from_seas {
+            Campaign::FromSeas {
+                after: arguments.number_after,
+            }
+        } else if arguments.codes_from_columns {
             Campaign::FromColumns
         } else {
             Campaign::OfStations(arguments.campaign)

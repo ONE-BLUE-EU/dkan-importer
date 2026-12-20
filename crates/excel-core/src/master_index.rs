@@ -6,7 +6,9 @@
 //! - **Matrix mapping**: each Sample matrix written in a template, with the uniform matrix, its
 //!   code and the sub-matrix;
 //! - **Stations**: each station of a campaign, with the labels templates use for it;
-//! - **Station mapping**: for rows of a template, the station they were sampled at.
+//! - **Station mapping**: for rows of a template, the station they were sampled at;
+//! - **Sea mapping** (optional): the code of each sea, for Sample codes made from the row's sea,
+//!   see [`SeaMapping`].
 //!
 //! Whether the index fits a template, for example whether a station it maps rows to exists, is
 //! checked for that template's rows only: the index also covers templates not imported yet.
@@ -21,6 +23,7 @@ use std::ops::RangeInclusive;
 pub const MATRIX_MAPPING_SHEET: &str = "Matrix mapping";
 pub const STATIONS_SHEET: &str = "Stations";
 pub const STATION_MAPPING_SHEET: &str = "Station mapping";
+pub const SEA_MAPPING_SHEET: &str = "Sea mapping";
 
 /// The column of a Sample sheet with the matrix as the template writes it, normalised in place.
 /// Found whatever its required marker: the templates and the Samples dictionary write
@@ -53,6 +56,85 @@ pub enum CampaignSource {
     /// gives, whatever its label: Biota labels are place names, and one place may be several
     /// stations.
     Columns,
+}
+
+/// The code of each sea, by its name, from the index's [`SEA_MAPPING_SHEET`]: such as "BLS" for
+/// "Balearic Sea". Names are looked up ignoring capitals and surrounding spaces; codes are capital
+/// letters and digits.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeaMapping {
+    codes: HashMap<String, String>,
+}
+
+impl SeaMapping {
+    /// From (name, code) pairs. Refused, listing every problem, when a code is not capital letters
+    /// and digits, or a name is given two codes.
+    pub fn new<'a>(
+        pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<SeaMapping, IndexRefused> {
+        let mut problems = Vec::new();
+        let mut codes: HashMap<String, String> = HashMap::new();
+        for (name, code) in pairs {
+            add_sea(
+                &mut codes,
+                name,
+                code,
+                &format!("\"{name}\""),
+                &mut problems,
+            );
+        }
+        if problems.is_empty() {
+            Ok(SeaMapping { codes })
+        } else {
+            Err(IndexRefused { problems })
+        }
+    }
+
+    /// The code of the sea `name`; `None` when the mapping does not have it
+    pub fn code(&self, name: &str) -> Option<&str> {
+        self.codes.get(&matrix_key(name)).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.codes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.codes.is_empty()
+    }
+}
+
+/// Add sea `name` with `code` to `codes`, or list why not; `at` names where they were read
+fn add_sea(
+    codes: &mut HashMap<String, String>,
+    name: &str,
+    code: &str,
+    at: &str,
+    problems: &mut Vec<String>,
+) {
+    if code.is_empty()
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        problems.push(format!(
+            "{at}: the sea code \"{code}\" is not capital letters and digits."
+        ));
+        return;
+    }
+    match codes.entry(matrix_key(name)) {
+        Entry::Vacant(slot) => {
+            slot.insert(code.to_string());
+        }
+        Entry::Occupied(slot) => {
+            if slot.get() != code {
+                problems.push(format!(
+                    "{at}: the sea \"{name}\" is given the codes \"{}\" and \"{code}\" (capitals and surrounding spaces are ignored).",
+                    slot.get()
+                ));
+            }
+        }
+    }
 }
 
 /// What a Sample matrix written in a template stands for
@@ -107,6 +189,8 @@ pub struct MasterIndex {
     matrices: HashMap<String, MatrixEntry>,
     stations: Vec<Station>,
     station_mapping: Vec<MappedRows>,
+    /// `None` when the index has no [`SEA_MAPPING_SHEET`]
+    seas: Option<SeaMapping>,
 }
 
 /// Why an index cannot be used: every problem found, each naming its sheet and cell or row
@@ -155,16 +239,23 @@ impl MasterIndex {
         let matrix_sheet = sheet(MATRIX_MAPPING_SHEET);
         let stations_sheet = sheet(STATIONS_SHEET);
         let mapping_sheet = sheet(STATION_MAPPING_SHEET);
+        // Optional: only Sample codes made from the row's sea need it
+        let sea_sheet = workbook
+            .worksheet_range(SEA_MAPPING_SHEET)
+            .ok()
+            .map(|range| Sheet::new(SEA_MAPPING_SHEET, range, &mut problems));
 
         let matrices = matrix_sheet.map(|s| read_matrices(&s, &mut problems));
         let stations = stations_sheet.map(|s| read_stations(&s, &mut problems));
         let station_mapping = mapping_sheet.map(|s| read_station_mapping(&s, &mut problems));
+        let seas = sea_sheet.map(|s| read_seas(&s, &mut problems));
         match (matrices, stations, station_mapping) {
             (Some(matrices), Some(stations), Some(station_mapping)) if problems.is_empty() => {
                 Ok(MasterIndex {
                     matrices,
                     stations,
                     station_mapping,
+                    seas,
                 })
             }
             _ => Err(IndexRefused { problems }),
@@ -185,10 +276,19 @@ impl MasterIndex {
         &self.station_mapping
     }
 
+    /// The [`SEA_MAPPING_SHEET`]; `None` when the index has none
+    pub fn seas(&self) -> Option<&SeaMapping> {
+        self.seas.as_ref()
+    }
+
     /// One line for the run log: how much the index holds
     pub fn summary(&self) -> String {
+        let seas = match &self.seas {
+            Some(seas) => format!(", {} sea(s)", seas.len()),
+            None => String::new(),
+        };
         format!(
-            "Master data index: {} Sample matrix value(s), {} station(s), {} Station mapping row(s)",
+            "Master data index: {} Sample matrix value(s), {} station(s), {} Station mapping row(s){seas}",
             self.matrices.len(),
             self.stations.len(),
             self.station_mapping.len()
@@ -432,6 +532,23 @@ fn read_matrices(sheet: &Sheet, problems: &mut Vec<String>) -> HashMap<String, M
         .into_iter()
         .map(|(key, (entry, _))| (key, entry))
         .collect()
+}
+
+fn read_seas(sheet: &Sheet, problems: &mut Vec<String>) -> SeaMapping {
+    const CODE: &str = "Code";
+    const NAME: &str = "Sea name";
+    let Some([code_col, name_col]) = sheet.require([CODE, NAME], problems) else {
+        return SeaMapping::default();
+    };
+    let mut codes = HashMap::new();
+    for row in sheet.rows() {
+        let code = row.required(code_col, CODE, problems);
+        let name = row.required(name_col, NAME, problems);
+        if let (Some(code), Some(name)) = (code, name) {
+            add_sea(&mut codes, &name, &code, &row.at(code_col), problems);
+        }
+    }
+    SeaMapping { codes }
 }
 
 fn read_stations(sheet: &Sheet, problems: &mut Vec<String>) -> Vec<Station> {
