@@ -358,7 +358,7 @@ cell by cell in `data/work/biota-edits-2026-12-19.csv` (made by `data/work/biota
 by `data/work/setcells.py`, grouped for the remote in `data/work/biota-remote-edits-2026-12-19.md`):
 - Taxa group spellings → the allowed values (`Cephalopods`/`chefalopoda` → Cephalopod, `Mammal` →
   Marine Mammal, `Reptile` → Sea Turtle, lowercase → capitalised). `Birds` → `Bird`, and `Bird` added
-  to the dictionary's allowed values (`data/work/add-bird-taxa.sh <base-url>`) — [ ] local, [ ] live.
+  to the dictionary's allowed values (`data/work/add-bird-taxa.sh <base-url>`) — [x] live (in prod's dictionary, seen 2026-12-20 after the sync; local has it from the sync).
 - Sex `Female`/`Male` → `F`/`M`; Age class `Neonate`/`Young` → `Juvenile`; `N/A`, `nd`, `-` → blank.
 - Ranges in number fields (`12.0-12.5`, `>40`, Excel dates that were `5-7`) blanked and kept in
   Notes; pooled `mean (range)` keeps the mean, the range goes to Notes. `Sample_Collection_BIOTA`
