@@ -392,6 +392,7 @@ impl ExcelValidator {
             .collect();
         Ok(ProcessedSheet {
             headers,
+            held: Vec::new(),
             rows: parsed_rows,
             unpivot_summary: Some(summary),
             extra_columns_summary: None,

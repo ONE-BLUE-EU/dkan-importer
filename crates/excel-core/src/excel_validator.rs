@@ -753,9 +753,16 @@ const NOT_DETECTED: &str = "not detected";
 /// Type alias for a parsed Excel row with row number and field data
 pub type ParsedExcelRow = (usize, Map<String, Value>);
 
+/// A header without its required marker ("*")
+fn unmarked(name: &str) -> &str {
+    name.trim_end_matches('*').trim_end()
+}
+
 /// A sheet read into rows ready for validation
 struct ProcessedSheet {
     headers: Vec<String>,
+    /// The extra columns kept in the rows too; see [`ExcelValidatorBuilder::hold_columns`]
+    held: Vec<String>,
     rows: Vec<ParsedExcelRow>,
     /// What the unpivot did, when the sheet was unpivoted
     unpivot_summary: Option<String>,
@@ -912,6 +919,9 @@ pub struct ExcelValidator {
     field_schemas: HashMap<String, FieldSchema>,
     pub validation_reports: Vec<ValidationReport>,
     headers: Vec<String>,
+    /// Extra columns moved and kept in the rows too, until the Sample codes are given; see
+    /// [`ExcelValidatorBuilder::hold_columns`]
+    held: Vec<String>,
     rows: Vec<ParsedExcelRow>,
     unpivot_summary: Option<String>,
     extra_columns_summary: Option<String>,
@@ -931,6 +941,7 @@ pub struct ExcelValidatorBuilder {
     unpivot: Option<Unpivot>,
     bioassay: Option<BioassayUnpivot>,
     extra_columns_to: Option<String>,
+    hold: Vec<String>,
 }
 
 /// Unpivot a wide sheet: each non-blank cell of a sample column becomes its own row. A blank
@@ -1192,6 +1203,7 @@ impl ExcelValidatorBuilder {
             unpivot: None,
             bioassay: None,
             extra_columns_to: None,
+            hold: Vec::new(),
         }
     }
 
@@ -1215,6 +1227,15 @@ impl ExcelValidatorBuilder {
     /// its own header, first. Rows without such data keep `field` as it is.
     pub fn extra_columns_to(mut self, field: &str) -> Self {
         self.extra_columns_to = Some(field.to_string());
+        self
+    }
+
+    /// Keep these extra columns (found whatever their required marker) in the rows too, when
+    /// [`Self::extra_columns_to`] moves them, until [`ExcelValidator::assign_sample_codes`]
+    /// has read them: such as the Case study and Campaign code the new Sample codes are made of.
+    /// They are moved all the same, so the field keeps them.
+    pub fn hold_columns(mut self, columns: &[&str]) -> Self {
+        self.hold = columns.iter().map(|c| c.to_string()).collect();
         self
     }
 
@@ -1250,6 +1271,7 @@ impl ExcelValidatorBuilder {
             field_schemas: field_schemas.clone(),
             validation_reports: Vec::new(),
             headers: Vec::new(),
+            held: Vec::new(),
             rows: Vec::new(),
             unpivot_summary: None,
             extra_columns_summary: None,
@@ -1268,6 +1290,7 @@ impl ExcelValidatorBuilder {
                 &self.workbook,
                 self.unpivot.as_ref(),
                 self.extra_columns_to.as_deref(),
+                &self.hold,
             )?,
         };
 
@@ -1277,6 +1300,7 @@ impl ExcelValidatorBuilder {
             field_schemas,
             validation_reports: Vec::new(),
             headers: sheet.headers,
+            held: sheet.held,
             rows: sheet.rows,
             unpivot_summary: sheet.unpivot_summary,
             extra_columns_summary: sheet.extra_columns_summary,
@@ -1310,6 +1334,7 @@ impl ExcelValidator {
             field_schemas,
             validation_reports: Vec::new(),
             headers: Vec::new(),
+            held: Vec::new(),
             rows: Vec::new(),
             unpivot_summary: None,
             extra_columns_summary: None,
@@ -1645,7 +1670,16 @@ impl ExcelValidator {
             &matrix.matrix_codes,
             &stations.stations,
             columns,
-        )?;
+        );
+        // Read: the field the extra columns moved into keeps them
+        let held = std::mem::take(&mut self.held);
+        self.headers.retain(|h| !held.contains(h));
+        for (_, row) in &mut self.rows {
+            for header in &held {
+                row.remove(header);
+            }
+        }
+        let outcome = outcome?;
         if let Some(problem) = outcome.problem() {
             self.problems.push(problem);
         }
@@ -1815,6 +1849,7 @@ impl ExcelValidator {
         workbook: &[u8],
         unpivot: Option<&Unpivot>,
         extra_columns_to: Option<&str>,
+        hold: &[String],
     ) -> Result<ProcessedSheet> {
         let mut workbook = Xlsx::new(std::io::Cursor::new(workbook))
             .context("The Excel file is not a valid .xlsx workbook")?;
@@ -1840,6 +1875,7 @@ impl ExcelValidator {
         let mut kept: Vec<usize> = Vec::new();
         let mut samples: Option<SampleColumns> = None;
         let mut extras: Option<ExtraColumns> = None;
+        let mut held: Vec<String> = Vec::new();
         let mut rows_with_extra_data: usize = 0;
         // Sample cells such as `<LOQ:0.25` written as the marker alone
         let mut markers_without_limit: usize = 0;
@@ -1887,7 +1923,21 @@ impl ExcelValidator {
                             .collect();
                         if let Some(field) = extra_columns_to {
                             let extra = self.extra_columns_layout(&columns, field)?;
-                            kept.retain(|i| !extra.columns.iter().any(|(c, _)| c == i));
+                            held = extra
+                                .columns
+                                .iter()
+                                .map(|(_, name)| name)
+                                .filter(|name| {
+                                    hold.iter().any(|h| unmarked(h) == unmarked(name.as_str()))
+                                })
+                                .cloned()
+                                .collect();
+                            kept.retain(|i| {
+                                !extra
+                                    .columns
+                                    .iter()
+                                    .any(|(c, name)| c == i && !held.contains(name))
+                            });
                             headers = kept
                                 .iter()
                                 .filter_map(|&i| columns.get(i).cloned().flatten())
@@ -2322,6 +2372,7 @@ impl ExcelValidator {
 
         Ok(ProcessedSheet {
             headers,
+            held,
             rows: parsed_rows,
             unpivot_summary,
             extra_columns_summary,

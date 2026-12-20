@@ -1488,6 +1488,44 @@ fn with_codes_from_columns_each_row_takes_its_own_case_study_and_campaign() {
     assert!(outcome.log.contains(logged), "{}", outcome.log);
 }
 
+/// As the real Sample imports run: the dictionary lacks the two columns, which move into a remark
+/// with the sheet's other extra columns, and still give the codes
+#[test]
+fn with_codes_from_columns_the_columns_give_the_codes_and_move_with_the_extra_columns() {
+    let import = Import {
+        campaign: Campaign::FromColumns,
+        extra_columns_to: Some("Remark 1".to_string()),
+        ..import_with_index()
+    };
+    let sheet = biota_sheet([["T1", "C01", "IBR25"], ["T2", "C01", "IBR26"]]);
+    let mut environment = index_environment(sheet, None);
+    environment.index = Some(biota_index_workbook());
+    environment
+        .dkan
+        .as_mut()
+        .unwrap()
+        .dictionary
+        .get_mut("fields")
+        .and_then(Value::as_array_mut)
+        .unwrap()
+        .push(json!({"name": "remark_1", "title": "Remark 1", "type": "string"}));
+
+    let outcome = run_import(&import, environment);
+
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+    let csv = &outcome.saved_csv.first().unwrap().1;
+    let header = csv.lines().next().unwrap_or_default();
+    assert!(
+        !header.contains("case_study") && !header.contains("Case study"),
+        "{header}"
+    );
+    assert!(header.ends_with(",remark_1"), "{header}");
+    let t1 = r#"T1,ONE-BLUE_C01_IBR25_BAL-01_BIO_000001,"#;
+    let remark = r#""{""Case study"":""C01"",""Campaign code"":""IBR25""}""#;
+    let row = csv.lines().find(|l| l.starts_with(t1)).unwrap_or_default();
+    assert!(row.ends_with(remark), "{csv}");
+}
+
 /// Without the option, the same sheet stops at its Station mapping rows' missing campaign
 #[test]
 fn without_codes_from_columns_a_biota_sheet_stops_the_run() {

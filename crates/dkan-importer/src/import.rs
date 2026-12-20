@@ -9,7 +9,8 @@ use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_line
 use excel_core::anyhow::{self, Result};
 use excel_core::bioassay::{BioassayUnpivot, RESULT_VALUE_FIELD_NAME};
 use excel_core::master_index::{
-    CampaignSource, MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME,
+    CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, MasterIndex, STATION_ID_FIELD_NAME,
+    SUB_MATRIX_FIELD_NAME,
 };
 use excel_core::sample_code::{
     CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
@@ -511,6 +512,9 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         };
         if let Some(field) = &import.extra_columns_to {
             builder = builder.extra_columns_to(field);
+        }
+        if normalise.is_some() && import.campaign == Campaign::FromColumns {
+            builder = builder.hold_columns(&[CASE_STUDY_COLUMN, CAMPAIGN_CODE_COLUMN]);
         }
         let mut validator = builder.build()?;
         log_sheet(&validator, log)?;
