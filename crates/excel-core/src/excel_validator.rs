@@ -1606,12 +1606,14 @@ impl ExcelValidator {
         index: &crate::master_index::MasterIndex,
         source_file: &str,
         station_field: &str,
+        source: crate::master_index::CampaignSource,
     ) -> std::result::Result<crate::master_index::StationsAssigned, String> {
         let outcome = index.assign_stations(
             source_file,
             &mut self.headers,
             &mut self.rows,
             station_field,
+            source,
         )?;
         if let Some(problem) = outcome.problem() {
             self.problems.push(problem);

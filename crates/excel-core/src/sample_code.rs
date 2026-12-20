@@ -1,6 +1,8 @@
 //! The new Sample code, `ONE-BLUE_<case study>_<campaign>_<station>_<matrix code>_<number>`, such
 //! as `ONE-BLUE_C01_ESP25_ST01_SW_000001`. The number belongs to a parent sample and is shared by
 //! its sub-samples; it is unique among the codes with the same prefix (everything before it).
+//! The case study and campaign are the row's station's, or the row's own cells; see
+//! [`CampaignSource`].
 //!
 //! The codes are made from the sheet alone, numbering the parents of each prefix 1, 2, 3... in
 //! sheet order, so the same sheet and Master data index always give the same codes. A sheet that
@@ -18,7 +20,9 @@
 //! 3. a row without a Sample Code is a parent of its own.
 
 use crate::excel_validator::ParsedExcelRow;
-use crate::master_index::{Station, row_list};
+use crate::master_index::{
+    CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, Station, row_list,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -55,6 +59,14 @@ pub fn key_text(text: &str) -> String {
     }
 }
 
+/// A text cell, trimmed; `None` when blank or not text
+fn text_cell(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 /// A cell compared or kept, as [`key_text`]; empty when blank
 fn cell_text(value: Option<&Value>) -> String {
     match value {
@@ -72,6 +84,8 @@ pub struct CodeColumns<'a> {
     pub sample_tag: &'a str,
     pub source_sample_code: &'a str,
     pub sub_matrix: &'a str,
+    /// Where each row's case study and campaign come from
+    pub campaigns: CampaignSource,
 }
 
 /// What giving the rows their Sample code did; see [`assign_sample_codes`]
@@ -117,6 +131,7 @@ fn column(headers: &[String], field: &str) -> Option<usize> {
 struct Candidate<'a> {
     row: usize,
     station: &'a Station,
+    case_study: &'a str,
     campaign: &'a str,
     matrix_code: &'a str,
     /// As the template writes it, as [`key_text`] gives it; empty when it has none
@@ -158,8 +173,11 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
 /// by the rule in the module's documentation, and the parents of each prefix are numbered from 1
 /// in sheet order. Nothing is written when there are problems:
 /// rows sharing a Sample Code with different stations or matrices, a row without Sample Tag or
-/// Sample Code (its results could not be matched to it), a station without a campaign, more
-/// parents in a prefix than [`MAX_NUMBER`]. Refused when the rows have no Sample Code, Sample
+/// Sample Code (its results could not be matched to it), a station without a campaign or, with
+/// [`CampaignSource::Columns`], a row whose case study or campaign cell is blank, is not letters
+/// and digits only, or whose case study is not its station's; more parents in a prefix than
+/// [`MAX_NUMBER`]. Refused, too, with [`CampaignSource::Columns`], when the rows have no
+/// [`CASE_STUDY_COLUMN`] or [`CAMPAIGN_CODE_COLUMN`] column. Refused when the rows have no Sample Code, Sample
 /// Tag or sub-matrix column, or no column of the [`PARENT_FIELDS`].
 pub fn assign_sample_codes(
     headers: &mut Vec<String>,
@@ -191,6 +209,12 @@ fn assign_up_to(
     let (code_position, code_field) = find(columns.sample_code)?;
     let (_, tag_field) = find(columns.sample_tag)?;
     let (_, sub_matrix_field) = find(columns.sub_matrix)?;
+    let campaign_fields = match columns.campaigns {
+        CampaignSource::Stations => None,
+        CampaignSource::Columns => {
+            Some((find(CASE_STUDY_COLUMN)?.1, find(CAMPAIGN_CODE_COLUMN)?.1))
+        }
+    };
     let mut parent_fields: Vec<String> = Vec::new();
     let mut place_fields: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
@@ -218,6 +242,9 @@ fn assign_up_to(
     let mut outcome = SampleCodes::default();
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut without_campaign: Vec<usize> = Vec::new();
+    let mut without_cells: Vec<usize> = Vec::new();
+    let mut malformed: Vec<usize> = Vec::new();
+    let mut other_case_study: Vec<usize> = Vec::new();
     let mut unidentified: Vec<usize> = Vec::new();
     for (row_number, row) in rows.iter() {
         let (Some(matrix_code), Some(station)) =
@@ -225,9 +252,39 @@ fn assign_up_to(
         else {
             continue;
         };
-        let Some(campaign) = station.campaign.as_deref() else {
-            without_campaign.push(*row_number);
-            continue;
+        let (case_study, campaign) = match &campaign_fields {
+            None => match station.campaign.as_deref() {
+                Some(campaign) => (station.case_study.as_str(), campaign),
+                None => {
+                    without_campaign.push(*row_number);
+                    continue;
+                }
+            },
+            Some((case_study_field, campaign_field)) => {
+                match (
+                    text_cell(row.get(case_study_field)),
+                    text_cell(row.get(campaign_field)),
+                ) {
+                    (Some(case_study), Some(campaign)) => {
+                        if ![case_study, campaign]
+                            .iter()
+                            .all(|part| part.chars().all(|c| c.is_ascii_alphanumeric()))
+                        {
+                            malformed.push(*row_number);
+                            continue;
+                        }
+                        if case_study != station.case_study {
+                            other_case_study.push(*row_number);
+                            continue;
+                        }
+                        (case_study, campaign)
+                    }
+                    _ => {
+                        without_cells.push(*row_number);
+                        continue;
+                    }
+                }
+            }
         };
         let source_code = cell_text(row.get(&code_field));
         if source_code.is_empty() && cell_text(row.get(&tag_field)).is_empty() {
@@ -247,6 +304,7 @@ fn assign_up_to(
         candidates.push(Candidate {
             row: *row_number,
             station,
+            case_study,
             campaign,
             matrix_code,
             source_code,
@@ -260,6 +318,24 @@ fn assign_up_to(
         outcome.problems.push(format!(
             "The station has no campaign in the Stations sheet: row(s) {}",
             row_list(&without_campaign)
+        ));
+    }
+    if !without_cells.is_empty() {
+        outcome.problems.push(format!(
+            "No {CASE_STUDY_COLUMN} or no {CAMPAIGN_CODE_COLUMN}: row(s) {}",
+            row_list(&without_cells)
+        ));
+    }
+    if !malformed.is_empty() {
+        outcome.problems.push(format!(
+            "The {CASE_STUDY_COLUMN} or {CAMPAIGN_CODE_COLUMN} is not letters and digits only: row(s) {}",
+            row_list(&malformed)
+        ));
+    }
+    if !other_case_study.is_empty() {
+        outcome.problems.push(format!(
+            "The {CASE_STUDY_COLUMN} is not that of the row's station in the Stations sheet: row(s) {}",
+            row_list(&other_case_study)
         ));
     }
     if !unidentified.is_empty() {
@@ -328,7 +404,7 @@ fn assign_up_to(
         };
         let prefix = format!(
             "{CODE_START}_{}_{}_{}_{}",
-            first.station.case_study, first.campaign, first.station.id, first.matrix_code
+            first.case_study, first.campaign, first.station.id, first.matrix_code
         );
         let largest = largest.entry(prefix.clone()).or_default();
         let Some(number) = largest.checked_add(1).filter(|n| *n <= max_number) else {
@@ -399,6 +475,7 @@ mod tests {
             sample_tag: "Sample Tag",
             source_sample_code: "Source Sample Code",
             sub_matrix: "Sub matrix",
+            campaigns: CampaignSource::Stations,
         };
         let mut headers: Vec<String> = ["Sample Code", "Sample Tag", "Sub matrix"]
             .into_iter()

@@ -33,6 +33,27 @@ pub const SUB_MATRIX_FIELD_NAME: &str = "sub_matrix";
 pub const STATION_LABEL_FIELD: &str = "Station Label";
 /// The name of the data dictionary field that receives the station's ID
 pub const STATION_ID_FIELD_NAME: &str = "station_id";
+/// The column of a Sample sheet with the row's case study, such as "C01", read with
+/// [`CampaignSource::Columns`]. Found whatever its required marker, as [`SAMPLE_MATRIX_FIELD`].
+pub const CASE_STUDY_COLUMN: &str = "Case study";
+/// The column of a Sample sheet with the row's campaign, such as "ESP25", read with
+/// [`CampaignSource::Columns`]. Found whatever its required marker, as [`SAMPLE_MATRIX_FIELD`].
+pub const CAMPAIGN_CODE_COLUMN: &str = "Campaign code";
+
+/// Where the case study and campaign of a row's new Sample code come from, and so how its station
+/// is found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampaignSource {
+    /// Its station's in the Stations sheet. The station is the one with the row's Station Label,
+    /// of the campaign of its Station mapping row; a row without a label gets the station of its
+    /// Station mapping row.
+    Stations,
+    /// Its own [`CASE_STUDY_COLUMN`] and [`CAMPAIGN_CODE_COLUMN`] cells, as in the Biota
+    /// templates, whose stations have no campaign. The station is the one its Station mapping row
+    /// gives, whatever its label: Biota labels are place names, and one place may be several
+    /// stations.
+    Columns,
+}
 
 /// What a Sample matrix written in a template stands for
 #[derive(Debug, Clone, PartialEq)]
@@ -746,10 +767,14 @@ pub struct StationsAssigned {
 impl StationsAssigned {
     /// For the run log
     pub fn line(&self) -> String {
+        let campaigns = if self.campaigns.is_empty() {
+            String::new()
+        } else {
+            format!(" (campaign(s) {})", self.campaigns.join(", "))
+        };
         format!(
-            "✅ Station found for {} row(s) (campaign(s) {}): {} by Station Label, {} by Station mapping row",
+            "✅ Station found for {} row(s){campaigns}: {} by Station Label, {} by Station mapping row",
             self.by_label.saturating_add(self.by_row),
-            self.campaigns.join(", "),
             self.by_label,
             self.by_row
         )
@@ -876,14 +901,17 @@ impl MasterIndex {
     /// spaces) of the campaign of its Station mapping row, or of any of the template's campaigns
     /// when no row with a campaign gives it; a row with none, or "N/A", gets the station Station
     /// mapping gives its row number. Rows whose station is not found keep `null` and are listed.
+    /// With [`CampaignSource::Columns`], every row gets the station Station mapping gives its row
+    /// number, whatever its label, and the Station mapping rows need no campaign.
     /// Refused when the rows have no Station Label column, or Station mapping has no row for
-    /// `source_file`, or none with a campaign.
+    /// `source_file`, or, with [`CampaignSource::Stations`], none with a campaign.
     pub fn assign_stations(
         &self,
         source_file: &str,
         headers: &mut Vec<String>,
         rows: &mut [ParsedExcelRow],
         station_field: &str,
+        source: CampaignSource,
     ) -> Result<StationsAssigned, String> {
         let Some(position) = column(headers, STATION_LABEL_FIELD) else {
             return Err(format!(
@@ -896,15 +924,19 @@ impl MasterIndex {
             .filter(|m| m.source_file == source_file)
             .collect();
         if mapping.is_empty() {
+            let unknown = match source {
+                CampaignSource::Stations => "its campaign is",
+                CampaignSource::Columns => "its stations are",
+            };
             return Err(format!(
-                "The {STATION_MAPPING_SHEET} sheet of the Master data index has no row for \"{source_file}\", so its campaign is unknown. Check the file name in its source_file column."
+                "The {STATION_MAPPING_SHEET} sheet of the Master data index has no row for \"{source_file}\", so {unknown} unknown. Check the file name in its source_file column."
             ));
         }
         let mut campaigns: Vec<String> =
             mapping.iter().filter_map(|m| m.campaign.clone()).collect();
         campaigns.sort();
         campaigns.dedup();
-        if campaigns.is_empty() {
+        if campaigns.is_empty() && source == CampaignSource::Stations {
             return Err(format!(
                 "The {STATION_MAPPING_SHEET} rows of \"{source_file}\" in the Master data index have no campaign_code, so its rows cannot be given a Sample code. Fill in the campaign and try again."
             ));
@@ -940,7 +972,11 @@ impl MasterIndex {
             let mapped = u32::try_from(*row_number)
                 .ok()
                 .and_then(|n| mapping.iter().find(|m| m.rows.contains(&n)));
-            let station = match label_key(row.get(&label_field)) {
+            let label = match source {
+                CampaignSource::Stations => label_key(row.get(&label_field)),
+                CampaignSource::Columns => None,
+            };
+            let station = match label {
                 Some(label) => {
                     // A row of a campaign takes that campaign's stations only
                     let candidates: Vec<&Station> = by_label

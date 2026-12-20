@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser};
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Environment, Import, Mode, SheetNames, Unpivoting, Upload, run},
+    import::{Campaign, Environment, Import, Mode, SheetNames, Unpivoting, Upload, run},
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -318,6 +318,24 @@ struct Args {
     ///   dkan-importer ... --index "Master data index.xlsx" --campaign ARC23
     #[arg(long, value_name = "CODE", requires = "index", verbatim_doc_comment)]
     campaign: Option<String>,
+
+    /// With --index: take the case study and campaign of each row's new Sample code from its
+    /// own "Case study" and "Campaign code" cells, as the Biota templates have them, instead
+    /// of from its station in the index. Each row's station is then the one its Station
+    /// mapping row gives, whatever its Station Label, and the Station mapping rows need no
+    /// campaign_code. Every row is kept: one file is one dataset, even with several campaign
+    /// codes. A row whose cells are blank, are not letters and digits only, or whose case
+    /// study is not its station's, stops the run, listing its rows.
+    ///
+    /// Example:
+    ///   dkan-importer ... --index "Master data index.xlsx" --codes-from-columns
+    #[arg(
+        long,
+        requires = "index",
+        conflicts_with = "campaign",
+        verbatim_doc_comment
+    )]
+    codes_from_columns: bool,
 }
 
 fn main() -> ExitCode {
@@ -394,7 +412,11 @@ fn main() -> ExitCode {
         unpivot,
         extra_columns_to: arguments.extra_columns_to,
         index_file: arguments.index,
-        campaign: arguments.campaign,
+        campaign: if arguments.codes_from_columns {
+            Campaign::FromColumns
+        } else {
+            Campaign::OfStations(arguments.campaign)
+        },
     };
     let mut environment = Terminal {
         password: arguments.password,

@@ -1,6 +1,6 @@
 //! The new Sample code: the parent samples and their numbers.
 
-use excel_core::master_index::Station;
+use excel_core::master_index::{CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, Station};
 use excel_core::sample_code::{CodeColumns, SampleCodes, assign_sample_codes, key_text};
 use excel_core::serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -12,6 +12,7 @@ const COLUMNS: CodeColumns<'static> = CodeColumns {
     sample_tag: "Sample Tag",
     source_sample_code: SOURCE,
     sub_matrix: SUB,
+    campaigns: CampaignSource::Stations,
 };
 
 fn station(id: &str, campaign: Option<&str>) -> Station {
@@ -453,4 +454,204 @@ fn the_log_line_counts_rows_and_parents() {
         outcome.line(),
         "✅ Sample code given to 4 row(s), in 3 parent sample(s)"
     );
+}
+
+mod from_columns {
+    use super::*;
+
+    const BY_COLUMNS: CodeColumns<'static> = CodeColumns {
+        campaigns: CampaignSource::Columns,
+        ..COLUMNS
+    };
+
+    /// The sheet's columns, with "Case study" and "Campaign code"
+    fn headers_with_columns() -> Vec<String> {
+        let mut headers = headers();
+        headers.push(CASE_STUDY_COLUMN.to_string());
+        headers.push(CAMPAIGN_CODE_COLUMN.to_string());
+        headers
+    }
+
+    /// `row` of that case study and campaign
+    fn of(
+        mut row: (usize, Map<String, Value>),
+        case_study: Value,
+        campaign: Value,
+    ) -> (usize, Map<String, Value>) {
+        row.1.insert(CASE_STUDY_COLUMN.to_string(), case_study);
+        row.1.insert(CAMPAIGN_CODE_COLUMN.to_string(), campaign);
+        row
+    }
+
+    /// Every row a biota sample of BAL-01, a site of case study C01 and of no campaign
+    fn biota_at_bal01(rows: &Rows) -> (BTreeMap<usize, String>, BTreeMap<usize, Station>) {
+        let numbers = rows.iter().map(|(n, _)| *n);
+        (
+            numbers.clone().map(|n| (n, "BIO".to_string())).collect(),
+            numbers.map(|n| (n, station("BAL-01", None))).collect(),
+        )
+    }
+
+    fn assign_by_columns(rows: &mut Rows) -> SampleCodes {
+        let (matrix_codes, stations) = biota_at_bal01(rows);
+        assign_sample_codes(
+            &mut headers_with_columns(),
+            rows,
+            &matrix_codes,
+            &stations,
+            BY_COLUMNS,
+        )
+        .unwrap()
+    }
+
+    /// As the Iberian Biota file, whose rows are of IBR25 and IBR26; the same place, date and
+    /// depth, but another campaign, is another parent
+    #[test]
+    fn each_rows_case_study_and_campaign_come_from_its_own_cells() {
+        let mut rows = vec![
+            of(row(2, json!("A"), "A", 5.0), json!("C01"), json!("IBR25")),
+            of(row(3, json!("B"), "B", 5.0), json!("C01"), json!("IBR26")),
+            of(row(4, json!("C"), "C", 7.0), json!("C01"), json!("IBR25")),
+        ];
+
+        let outcome = assign_by_columns(&mut rows);
+
+        let expected = vec![
+            (2, json!("ONE-BLUE_C01_IBR25_BAL-01_BIO_000001")),
+            (3, json!("ONE-BLUE_C01_IBR26_BAL-01_BIO_000001")),
+            (4, json!("ONE-BLUE_C01_IBR25_BAL-01_BIO_000002")),
+        ];
+        assert_eq!(codes(&rows), expected);
+        assert_eq!((outcome.rows, outcome.parents), (3, 3));
+        assert_eq!(outcome.problem(), None);
+    }
+
+    /// Without the option, the columns are not read: the code is the station's campaign's
+    #[test]
+    fn without_the_option_the_columns_are_ignored() {
+        let mut rows = vec![of(
+            row(2, json!("A"), "A", 5.0),
+            json!("C09"),
+            json!("XYZ99"),
+        )];
+        let (matrix_codes, stations) = seawater_at_st01(&rows);
+
+        assign_sample_codes(
+            &mut headers_with_columns(),
+            &mut rows,
+            &matrix_codes,
+            &stations,
+            COLUMNS,
+        )
+        .unwrap();
+
+        assert_eq!(codes(&rows), vec![(2, code(1))]);
+    }
+
+    #[test]
+    fn a_row_without_a_case_study_or_campaign_code_stops_the_run_and_changes_nothing() {
+        let mut rows = vec![
+            of(row(2, json!("A"), "A", 5.0), json!("C01"), Value::Null),
+            of(row(3, json!("B"), "B", 5.0), json!(" "), json!("IBR25")),
+            of(row(4, json!("C"), "C", 5.0), json!("C01"), json!("IBR25")),
+        ];
+        let before = rows.clone();
+
+        let outcome = assign_by_columns(&mut rows);
+
+        let expected = "No Case study or no Campaign code: row(s) 2-3";
+        assert_eq!(outcome.problems, vec![expected.to_string()]);
+        assert_eq!(rows, before);
+    }
+
+    /// The code's parts are joined by "_" and "-" is in station IDs, so neither may be in them
+    #[test]
+    fn a_case_study_or_campaign_code_of_other_than_letters_and_digits_stops_the_run() {
+        let mut rows = vec![
+            of(row(2, json!("A"), "A", 5.0), json!("C01"), json!("IBR_25")),
+            of(row(3, json!("B"), "B", 5.0), json!("C-01"), json!("IBR25")),
+            of(row(4, json!("C"), "C", 5.0), json!("C01"), json!("IBR 25")),
+            of(row(5, json!("D"), "D", 5.0), json!("C01"), json!("IBR25")),
+        ];
+        let before = rows.clone();
+
+        let outcome = assign_by_columns(&mut rows);
+
+        let expected = "The Case study or Campaign code is not letters and digits only: row(s) 2-4";
+        assert_eq!(outcome.problems, vec![expected.to_string()]);
+        assert_eq!(rows, before);
+    }
+
+    #[test]
+    fn a_case_study_other_than_the_stations_stops_the_run() {
+        let mut rows = vec![
+            of(row(2, json!("A"), "A", 5.0), json!("C02"), json!("IBR25")),
+            of(row(3, json!("B"), "B", 5.0), json!("C01"), json!("IBR25")),
+        ];
+
+        let outcome = assign_by_columns(&mut rows);
+
+        let expected =
+            "The Case study is not that of the row's station in the Stations sheet: row(s) 2";
+        assert_eq!(outcome.problems, vec![expected.to_string()]);
+    }
+
+    /// The template's columns are found whatever their required marker
+    #[test]
+    fn the_columns_are_found_whatever_their_required_marker() {
+        let mut headers = headers();
+        headers.push(format!("{CASE_STUDY_COLUMN}*"));
+        headers.push(format!("{CAMPAIGN_CODE_COLUMN} *"));
+        let mut rows = vec![row(2, json!("A"), "A", 5.0)];
+        rows[0]
+            .1
+            .insert(format!("{CASE_STUDY_COLUMN}*"), json!("C01"));
+        rows[0]
+            .1
+            .insert(format!("{CAMPAIGN_CODE_COLUMN} *"), json!("MED24"));
+        let (matrix_codes, stations) = biota_at_bal01(&rows);
+
+        assign_sample_codes(
+            &mut headers,
+            &mut rows,
+            &matrix_codes,
+            &stations,
+            BY_COLUMNS,
+        )
+        .unwrap();
+
+        assert_eq!(
+            codes(&rows),
+            vec![(2, json!("ONE-BLUE_C01_MED24_BAL-01_BIO_000001"))]
+        );
+    }
+
+    #[test]
+    fn a_sheet_without_either_column_is_refused() {
+        for missing in [CASE_STUDY_COLUMN, CAMPAIGN_CODE_COLUMN] {
+            let mut headers: Vec<String> = headers_with_columns()
+                .into_iter()
+                .filter(|h| h != missing)
+                .collect();
+            let mut rows = vec![of(
+                row(2, json!("A"), "A", 5.0),
+                json!("C01"),
+                json!("IBR25"),
+            )];
+            let (matrix_codes, stations) = biota_at_bal01(&rows);
+
+            let refused = assign_sample_codes(
+                &mut headers,
+                &mut rows,
+                &matrix_codes,
+                &stations,
+                BY_COLUMNS,
+            );
+
+            let expected = format!(
+                "The sheet has no \"{missing}\" column, needed to give the rows their new Sample code."
+            );
+            assert_eq!(refused, Err(expected));
+        }
+    }
 }

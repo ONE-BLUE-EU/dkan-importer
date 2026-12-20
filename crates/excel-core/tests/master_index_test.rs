@@ -797,7 +797,7 @@ mod normalise_matrix {
 
 mod assign_stations {
     use super::{Cell, index, mapping_headers, matrix_rows, stations_headers, valid_index};
-    use excel_core::master_index::{MasterIndex, StationsAssigned};
+    use excel_core::master_index::{CampaignSource, MasterIndex, StationsAssigned};
     use excel_core::serde_json::{Map, Value, json};
     use excel_core::test_utils::Cell::{Empty, Number, Text};
     use std::collections::BTreeMap;
@@ -834,7 +834,13 @@ mod assign_stations {
         rows: &mut [(usize, Map<String, Value>)],
     ) -> StationsAssigned {
         index
-            .assign_stations(file, &mut headers(), rows, STATION)
+            .assign_stations(
+                file,
+                &mut headers(),
+                rows,
+                STATION,
+                CampaignSource::Stations,
+            )
             .unwrap()
     }
 
@@ -862,7 +868,13 @@ mod assign_stations {
         let mut rows = vec![row(2, json!("OBM_ST01"))];
 
         valid_index()
-            .assign_stations(SPANISH, &mut headers, &mut rows, STATION)
+            .assign_stations(
+                SPANISH,
+                &mut headers,
+                &mut rows,
+                STATION,
+                CampaignSource::Stations,
+            )
             .unwrap();
 
         assert_eq!(headers, vec!["Sample Tag", LABEL, STATION, "Depth"]);
@@ -1307,6 +1319,117 @@ mod assign_stations {
         );
     }
 
+    /// Biota sites of no campaign, as the split Biota files have them: rows 2-3 at BAL-01, row 4
+    /// at PEL-01, in Station mapping rows without a campaign
+    fn biota_index() -> MasterIndex {
+        let station = |id: &'static str, name: &'static str| {
+            vec![Text(id), Text("C01"), Empty, Text(name), Text(id)]
+        };
+        let mapped = |start: f64, end: f64, id: &'static str| {
+            vec![
+                Text("Biota.xlsx"),
+                Number(start),
+                Number(end),
+                Text("C01"),
+                Empty,
+                Text(id),
+            ]
+        };
+        index_with(
+            vec![station("BAL-01", "Pantaleu"), station("PEL-01", "Linosa")],
+            vec![mapped(2.0, 3.0, "BAL-01"), mapped(4.0, 4.0, "PEL-01")],
+        )
+    }
+
+    fn assign_by_columns(
+        index: &MasterIndex,
+        file: &str,
+        rows: &mut [(usize, Map<String, Value>)],
+    ) -> Result<StationsAssigned, String> {
+        index.assign_stations(file, &mut headers(), rows, STATION, CampaignSource::Columns)
+    }
+
+    /// The Biota labels are place names, and one place ("Peniche") may be several stations
+    #[test]
+    fn with_columns_each_row_gets_its_station_mapping_rows_station_whatever_its_label() {
+        let mut rows = vec![
+            row(2, json!("Pantaleu")),
+            row(3, Value::Null),
+            row(4, json!("BAL-01")),
+        ];
+
+        let outcome = assign_by_columns(&biota_index(), "Biota.xlsx", &mut rows).unwrap();
+
+        let expected = vec![
+            (2, json!("BAL-01")),
+            (3, json!("BAL-01")),
+            (4, json!("PEL-01")),
+        ];
+        assert_eq!(stations(&rows), expected);
+        assert_eq!((outcome.by_label, outcome.by_row), (0, 3));
+        assert_eq!(outcome.problem(), None);
+    }
+
+    #[test]
+    fn with_columns_the_run_log_line_names_no_campaign() {
+        let mut rows = vec![row(2, json!("Pantaleu")), row(4, json!("Linosa"))];
+
+        let outcome = assign_by_columns(&biota_index(), "Biota.xlsx", &mut rows).unwrap();
+
+        let expected =
+            "✅ Station found for 2 row(s): 0 by Station Label, 2 by Station mapping row";
+        assert_eq!(outcome.line(), expected);
+    }
+
+    #[test]
+    fn with_columns_a_row_station_mapping_does_not_give_stops_the_run() {
+        let mut rows = vec![row(2, json!("Pantaleu")), row(9, json!("Pantaleu"))];
+
+        let outcome = assign_by_columns(&biota_index(), "Biota.xlsx", &mut rows).unwrap();
+
+        assert_eq!(
+            stations(&rows),
+            vec![(2, json!("BAL-01")), (9, Value::Null)]
+        );
+        assert_eq!(outcome.no_station, vec![9]);
+        let expected = "The station of some rows was not found in the Master data index. Correct the rows or the index and try again:
+  No Station Label, and no station in the Station mapping sheet: row(s) 9";
+        assert_eq!(outcome.problem().as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn with_columns_a_mapped_station_the_stations_sheet_lacks_stops_the_run() {
+        let index = index_with(
+            vec![],
+            vec![vec![
+                Text("Biota.xlsx"),
+                Number(2.0),
+                Number(2.0),
+                Text("C01"),
+                Empty,
+                Text("BIO-C01-BAL-01"),
+            ]],
+        );
+        let mut rows = vec![row(2, json!("BIO-C01-BAL-01"))];
+
+        let outcome = assign_by_columns(&index, "Biota.xlsx", &mut rows).unwrap();
+
+        assert_eq!(
+            outcome.not_in_stations,
+            BTreeMap::from([("\"BIO-C01-BAL-01\" (no campaign)".to_string(), vec![2])])
+        );
+    }
+
+    #[test]
+    fn with_columns_a_file_station_mapping_does_not_name_is_refused() {
+        let mut rows = vec![row(2, json!("Pantaleu"))];
+
+        let refused = assign_by_columns(&biota_index(), "Other.xlsx", &mut rows);
+
+        let expected = "The Station mapping sheet of the Master data index has no row for \"Other.xlsx\", so its stations are unknown. Check the file name in its source_file column.";
+        assert_eq!(refused, Err(expected.to_string()));
+    }
+
     /// Biota templates: their stations have no campaign, which the new Sample code needs
     #[test]
     fn a_file_whose_station_mapping_rows_have_no_campaign_is_refused() {
@@ -1329,7 +1452,13 @@ mod assign_stations {
         );
         let mut rows = vec![row(2, json!("BAL-01"))];
 
-        let refused = index.assign_stations("Biota.xlsx", &mut headers(), &mut rows, STATION);
+        let refused = index.assign_stations(
+            "Biota.xlsx",
+            &mut headers(),
+            &mut rows,
+            STATION,
+            CampaignSource::Stations,
+        );
 
         let expected = "The Station mapping rows of \"Biota.xlsx\" in the Master data index have no campaign_code, so its rows cannot be given a Sample code. Fill in the campaign and try again.";
         assert_eq!(refused, Err(expected.to_string()));
@@ -1343,7 +1472,13 @@ mod assign_stations {
         let mut rows = vec![row(2, json!("OBM_ST01"))];
 
         valid_index()
-            .assign_stations(SPANISH, &mut headers, &mut rows, STATION)
+            .assign_stations(
+                SPANISH,
+                &mut headers,
+                &mut rows,
+                STATION,
+                CampaignSource::Stations,
+            )
             .unwrap();
 
         let marked = format!("{STATION}*");
@@ -1370,7 +1505,13 @@ mod assign_stations {
     fn a_sheet_without_a_station_label_column_is_refused() {
         let mut headers = vec!["Sample Tag".to_string()];
 
-        let refused = valid_index().assign_stations(SPANISH, &mut headers, &mut [], STATION);
+        let refused = valid_index().assign_stations(
+            SPANISH,
+            &mut headers,
+            &mut [],
+            STATION,
+            CampaignSource::Stations,
+        );
 
         let expected = "The sheet has no \"Station Label\" column, needed to find its stations in the Master data index.";
         assert_eq!(refused, Err(expected.to_string()));
@@ -1380,8 +1521,13 @@ mod assign_stations {
     fn a_file_station_mapping_does_not_name_is_refused() {
         let mut rows = vec![row(2, json!("OBM_ST01"))];
 
-        let refused =
-            valid_index().assign_stations("Spanish 10.xlsx", &mut headers(), &mut rows, STATION);
+        let refused = valid_index().assign_stations(
+            "Spanish 10.xlsx",
+            &mut headers(),
+            &mut rows,
+            STATION,
+            CampaignSource::Stations,
+        );
 
         let expected = "The Station mapping sheet of the Master data index has no row for \"Spanish 10.xlsx\", so its campaign is unknown. Check the file name in its source_file column.";
         assert_eq!(refused, Err(expected.to_string()));

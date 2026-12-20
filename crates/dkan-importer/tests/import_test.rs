@@ -2,7 +2,8 @@
 
 use dkan_importer::dkan::{DistributionAdded, Dkan, HttpsUrl, NewDistribution};
 use dkan_importer::import::{
-    Environment, Import, Mode, SheetNames, Unpivoting, Upload, VALIDATION_REPORT_TITLE, run,
+    Campaign, Environment, Import, Mode, SheetNames, Unpivoting, Upload, VALIDATION_REPORT_TITLE,
+    run,
 };
 use dkan_importer::model::DataDictionary;
 use dkan_importer::run_log::RunLog;
@@ -232,7 +233,7 @@ fn import() -> Import {
         unpivot: None,
         extra_columns_to: None,
         index_file: None,
-        campaign: None,
+        campaign: Campaign::OfStations(None),
     }
 }
 
@@ -1341,7 +1342,7 @@ fn two_campaigns_environment() -> FakeEnvironment {
 #[test]
 fn only_the_rows_of_the_campaign_given_are_imported() {
     let import = Import {
-        campaign: Some("ESP26".to_string()),
+        campaign: Campaign::OfStations(Some("ESP26".to_string())),
         ..import_with_index()
     };
 
@@ -1360,6 +1361,161 @@ S2,ONE-BLUE_C01_ESP26_ST01_SW_000001,,OBM_ST01,ST01,Seawater,,2025-07-25,41.3945
 ✅ Sample code given to 1 row(s), in 1 parent sample(s)
 ";
     assert!(outcome.log.contains(logged), "{}", outcome.log);
+}
+
+/// A Biota site of no campaign, BAL-01 (label "BAL-01"), giving rows 2-3 of samples.xlsx in
+/// Station mapping rows without a campaign
+fn biota_index_workbook() -> Vec<u8> {
+    test_workbook_with_sheets(&[
+        (
+            "Matrix mapping",
+            &[
+                vec![
+                    Text("Sample matrix"),
+                    Text("matrix"),
+                    Text("matrix_code"),
+                    Text("submatrix"),
+                ],
+                vec![Text("biota"), Text("Biota"), Text("BIO"), Empty],
+            ],
+        ),
+        (
+            "Stations",
+            &[
+                vec![
+                    Text("station_id"),
+                    Text("case_study_code"),
+                    Text("campaign_code"),
+                    Text("source_station_labels"),
+                ],
+                vec![Text("BAL-01"), Text("C01"), Empty, Text("BAL-01")],
+            ],
+        ),
+        (
+            "Station mapping",
+            &[
+                vec![
+                    Text("source_file"),
+                    Text("row_start"),
+                    Text("row_end"),
+                    Text("campaign_code"),
+                    Text("station_id"),
+                ],
+                vec![
+                    Text("samples.xlsx"),
+                    Number(2.0),
+                    Number(3.0),
+                    Empty,
+                    Text("BAL-01"),
+                ],
+            ],
+        ),
+    ])
+}
+
+/// As the Biota templates: a place name as label, and the Case study and Campaign code columns
+fn biota_sheet(rows: [[&'static str; 3]; 2]) -> Vec<u8> {
+    let mut sheet = vec![vec![
+        Text("Sample Tag"),
+        Text("Sample Code"),
+        Text("Station Label *"),
+        Text("Sample matrix *"),
+        Text("Date of sampling start *"),
+        Text("Latitude"),
+        Text("Longitude"),
+        Text("Depth (m)"),
+        Text("Case study"),
+        Text("Campaign code"),
+    ]];
+    sheet.extend(rows.into_iter().map(|[tag, case_study, campaign]| {
+        vec![
+            Text(tag),
+            Empty,
+            Text("Pantaleu"),
+            Text("biota"),
+            Text("2024-05-10"),
+            Number(39.57695),
+            Number(2.348687),
+            Empty,
+            Text(case_study),
+            Text(campaign),
+        ]
+    }));
+    test_workbook(&sheet)
+}
+
+/// The dictionary has the two columns, which the Samples one moves with --extra-columns-to
+fn biota_environment(sheet: Vec<u8>) -> FakeEnvironment {
+    let mut environment = index_environment(sheet, None);
+    environment.index = Some(biota_index_workbook());
+    let fields = environment
+        .dkan
+        .as_mut()
+        .unwrap()
+        .dictionary
+        .get_mut("fields")
+        .and_then(Value::as_array_mut)
+        .unwrap();
+    fields.push(json!({"name": "case_study", "title": "Case study", "type": "string"}));
+    fields.push(json!({"name": "campaign_code", "title": "Campaign code", "type": "string"}));
+    environment
+}
+
+/// The Biota templates: their stations have no campaign, and each row says its own
+#[test]
+fn with_codes_from_columns_each_row_takes_its_own_case_study_and_campaign() {
+    let import = Import {
+        campaign: Campaign::FromColumns,
+        ..import_with_index()
+    };
+    let sheet = biota_sheet([["T1", "C01", "IBR25"], ["T2", "C01", "IBR26"]]);
+
+    let outcome = run_import(&import, biota_environment(sheet));
+
+    assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+    let csv = &outcome.saved_csv.first().unwrap().1;
+    assert!(
+        csv.contains("T1,ONE-BLUE_C01_IBR25_BAL-01_BIO_000001,"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("T2,ONE-BLUE_C01_IBR26_BAL-01_BIO_000001,"),
+        "{csv}"
+    );
+    let logged = "✅ Station found for 2 row(s): 0 by Station Label, 2 by Station mapping row
+✅ Sample code given to 2 row(s), in 2 parent sample(s)
+";
+    assert!(outcome.log.contains(logged), "{}", outcome.log);
+}
+
+/// Without the option, the same sheet stops at its Station mapping rows' missing campaign
+#[test]
+fn without_codes_from_columns_a_biota_sheet_stops_the_run() {
+    let sheet = biota_sheet([["T1", "C01", "IBR25"], ["T2", "C01", "IBR26"]]);
+
+    let outcome = run_import(&import_with_index(), biota_environment(sheet));
+
+    let expected = "The Station mapping rows of \"samples.xlsx\" in the Master data index have no campaign_code, so its rows cannot be given a Sample code. Fill in the campaign and try again.";
+    assert_eq!(outcome.error.as_deref(), Some(expected));
+    assert!(outcome.saved_csv.is_empty());
+}
+
+#[test]
+fn with_codes_from_columns_a_row_without_a_campaign_code_stops_the_run() {
+    let import = Import {
+        campaign: Campaign::FromColumns,
+        ..import_with_index()
+    };
+    let sheet = biota_sheet([["T1", "C01", "IBR25"], ["T2", "C01", ""]]);
+
+    let outcome = run_import(&import, biota_environment(sheet));
+
+    let error = outcome.error.unwrap_or_default();
+    assert!(
+        error.contains("No Case study or no Campaign code: row(s) 3"),
+        "{error}"
+    );
+    assert!(outcome.saved_csv.is_empty());
 }
 
 /// Otherwise the rows of both campaigns would go into the one dataset

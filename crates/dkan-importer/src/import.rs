@@ -8,7 +8,9 @@ use crate::model::{DataDictionary, dictionary_url};
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::{self, Result};
 use excel_core::bioassay::{BioassayUnpivot, RESULT_VALUE_FIELD_NAME};
-use excel_core::master_index::{MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME};
+use excel_core::master_index::{
+    CampaignSource, MasterIndex, STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME,
+};
 use excel_core::sample_code::{
     CodeColumns, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME, SOURCE_SAMPLE_CODE_FIELD_NAME,
 };
@@ -75,9 +77,19 @@ pub struct Import {
     pub extra_columns_to: Option<String>,
     /// The path of the Master data index, as given; see [`MasterIndex`]
     pub index_file: Option<String>,
-    /// The campaign whose rows are imported, with the index; see
+    /// With the index: where the case study and campaign of each row's new Sample code come from
+    pub campaign: Campaign,
+}
+
+/// Where the case study and campaign of each row's new Sample code come from, with the index
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Campaign {
+    /// The row's station's, keeping the rows of the campaign given only; see
     /// [`excel_core::master_index::StationsAssigned::keep_campaign`]
-    pub campaign: Option<String>,
+    OfStations(Option<String>),
+    /// The row's own Case study and Campaign code cells; every row is kept. See
+    /// [`CampaignSource::Columns`].
+    FromColumns,
 }
 
 /// How a wide sheet becomes one row per result
@@ -509,19 +521,27 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 matrix.count()
             ))?;
             log.notes(&matrix.lines())?;
+            let source = match import.campaign {
+                Campaign::OfStations(_) => CampaignSource::Stations,
+                Campaign::FromColumns => CampaignSource::Columns,
+            };
             let stations = validator.assign_stations(
                 &normalise.index,
                 file_name(&import.excel_file),
                 &normalise.station,
+                source,
             )?;
             log.info(&stations.line())?;
-            let kept = validator.keep_campaign(&stations, import.campaign.as_deref())?;
-            log.notes(&kept.lines())?;
+            if let Campaign::OfStations(campaign) = &import.campaign {
+                let kept = validator.keep_campaign(&stations, campaign.as_deref())?;
+                log.notes(&kept.lines())?;
+            }
             let columns = CodeColumns {
                 sample_code: &normalise.sample_code,
                 sample_tag: &normalise.sample_tag,
                 source_sample_code: &normalise.source_sample_code,
                 sub_matrix: &normalise.sub_matrix,
+                campaigns: source,
             };
             let codes = validator.assign_sample_codes(&matrix, &stations, columns)?;
             log.info(&codes.line())?;

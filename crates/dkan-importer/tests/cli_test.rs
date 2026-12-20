@@ -435,6 +435,34 @@ fn campaign_without_index_is_refused() {
     assert_usage_error(&output, "--index");
 }
 
+/// The columns replace the campaign of the index's stations
+#[test]
+fn codes_from_columns_without_index_is_refused() {
+    let output = run(&["--codes-from-columns"]);
+
+    assert_usage_error(
+        &output,
+        "the following required arguments were not provided:\n  --index",
+    );
+}
+
+/// Every row is kept with the columns, so there is no campaign to keep the rows of
+#[test]
+fn codes_from_columns_with_campaign_is_refused() {
+    let output = run(&[
+        "--index",
+        "Master data index.xlsx",
+        "--codes-from-columns",
+        "--campaign",
+        "ARC23",
+    ]);
+
+    assert_usage_error(
+        &output,
+        "the argument '--codes-from-columns' cannot be used with '--campaign",
+    );
+}
+
 /// The index normalises Sample sheets; an unpivoted sheet holds analytical results
 #[test]
 fn index_with_unpivot_is_refused() {
