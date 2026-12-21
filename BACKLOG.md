@@ -355,8 +355,11 @@ Coast; label "<Bioassay name> – <Main determinand>"; lab/method_link empty; NA
   on live (Spanish 71 groups, Iberian 44).
 - Dry run (live dictionaries and Samples, 2026-12-21): Spanish Coast 48 rows, MICROTOX_001–003;
   Iberian 38 rows, MICROTOX_004–005.
-- [ ] Imports: `data/work/import-bioassays.sh <https base URL>` (local, then live); it downloads
-  each dataset's Samples CSV from that site.
+- [ ] Imports: `data/work/import-bioassays.sh <https base URL>` (local, then live); it reads each
+  dataset's sample codes and tags from that site's datastore API (a local copy of prod's database
+  has no uploaded files: the Samples file's download URL is a 404 there).
+- [x] Biota on local (2026-12-21, fresh prod sync): C01 90/90, C02 19/19, Megafauna 63/63 Samples /
+  Biota parameters, every Biota parameters row matched to its sample, 172 distinct codes.
 - [ ] Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D; `data/work/bioassay-edits-2026-12-19.csv`).
 - [ ] `--check` file names carry only sheet and second: two checks in the same second overwrite each other's CSV. Add the Excel file's name.
 - [ ] Two titles copy template typos ("differring", "Cathegorial"): fix in the templates and titles together, or keep.
