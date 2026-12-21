@@ -153,9 +153,11 @@ impl Environment for FakeEnvironment {
         if let Some((_, bytes)) = self.others.iter().find(|(p, _)| p == path) {
             return Ok(bytes.clone());
         }
+        // A CSV file is only one of the others
         let file = match path {
             INDEX_PATH => &self.index,
             DICTIONARY_PATH => &self.dictionary_file,
+            _ if path.ends_with(".csv") => &None,
             _ => &self.excel,
         };
         file.clone()
@@ -239,6 +241,7 @@ fn import() -> Import {
         extra_columns_to: None,
         index_file: None,
         campaign: Campaign::OfStations(None),
+        sample_codes_from: None,
     }
 }
 
@@ -2106,5 +2109,176 @@ mod codes_from_seas {
         let expected =
             "Cannot read the Excel file to number after \"missing.xlsx\": no file missing.xlsx";
         assert_eq!(outcome.error.as_deref(), Some(expected));
+    }
+}
+
+/// A sheet pointing to its samples by their template Sample Code, such as Biota parameters, takes
+/// their new codes from the Samples import's CSV file
+mod sample_codes_from_csv {
+    use super::*;
+
+    const SAMPLES_CSV: &str = "data/sample_ds-1_2026-12-21.csv";
+
+    /// The Biota parameters data dictionary, with source_sample_code
+    fn biota_dictionary() -> Value {
+        json!({
+            "title": "Biota parameters",
+            "fields": [
+                {"name": "sample_code", "title": "Sample Code*", "type": "string",
+                 "constraints": {"required": true}},
+                {"name": "source_sample_code", "title": "Source Sample Code", "type": "string"},
+                {"name": "taxa_group", "title": "Taxa group", "type": "string"},
+            ],
+        })
+    }
+
+    fn biota_sheet(rows: &[(&'static str, &'static str)]) -> Vec<u8> {
+        let mut sheet = vec![vec![Text("Sample Code*"), Text("Taxa group")]];
+        sheet.extend(rows.iter().map(|(code, taxa)| vec![Text(code), Text(taxa)]));
+        test_workbook(&sheet)
+    }
+
+    /// Two samples, the first with two sub-samples, as a Samples import saves them
+    fn samples_csv() -> Vec<u8> {
+        b"sample_tag,sample_code,source_sample_code,name_of_sea
+T1,ONE-BLUE_C01_BLS24_BIO_000001,OLD-1,Balearic Sea
+T1b,ONE-BLUE_C01_BLS24_BIO_000001,OLD-1,Balearic Sea
+T2,ONE-BLUE_C01_BLS24_BIO_000002,OLD-2,Balearic Sea
+"
+        .to_vec()
+    }
+
+    fn biota_environment(sheet: Vec<u8>, csv: Vec<u8>) -> FakeEnvironment {
+        let mut fake = dkan(None, None);
+        fake.dictionary = biota_dictionary();
+        let mut environment = environment(sheet, fake);
+        environment.others = vec![(SAMPLES_CSV.to_string(), csv)];
+        environment
+    }
+
+    fn recode_import() -> Import {
+        Import {
+            sample_codes_from: Some(SAMPLES_CSV.to_string()),
+            ..import()
+        }
+    }
+
+    #[test]
+    fn each_row_takes_its_samples_new_code_and_keeps_the_template_one() {
+        let sheet = biota_sheet(&[("OLD-2", "Fish"), ("OLD-1", "Bivalve")]);
+
+        let outcome = run_import(&recode_import(), biota_environment(sheet, samples_csv()));
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let expected = "sample_code,source_sample_code,taxa_group
+ONE-BLUE_C01_BLS24_BIO_000002,OLD-2,Fish
+ONE-BLUE_C01_BLS24_BIO_000001,OLD-1,Bivalve
+";
+        let saved: Vec<&str> = outcome
+            .saved_csv
+            .iter()
+            .map(|(_, csv)| csv.as_str())
+            .collect();
+        assert_eq!(saved, vec![expected]);
+        let logged = "✅ Sample code given to 2 row(s) from the Samples CSV file \"sample_ds-1_2026-12-21.csv\" (2 sample(s))\n";
+        assert!(outcome.log.contains(logged), "{}", outcome.log);
+        assert!(
+            outcome
+                .log
+                .contains("Samples CSV file: sample_ds-1_2026-12-21.csv\n"),
+            "{}",
+            outcome.log
+        );
+    }
+
+    /// Without --sample-codes-from the template's code goes as it is
+    #[test]
+    fn without_the_csv_file_the_template_codes_are_kept() {
+        let sheet = biota_sheet(&[("OLD-2", "Fish")]);
+
+        let outcome = run_import(&import(), biota_environment(sheet, samples_csv()));
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let expected = "sample_code,taxa_group\nOLD-2,Fish\n";
+        let saved: Vec<&str> = outcome
+            .saved_csv
+            .iter()
+            .map(|(_, csv)| csv.as_str())
+            .collect();
+        assert_eq!(saved, vec![expected]);
+    }
+
+    #[test]
+    fn rows_whose_code_is_blank_or_not_in_the_csv_file_stop_the_run_before_uploading() {
+        let sheet = biota_sheet(&[
+            ("OLD-1", "Fish"),
+            ("OLD-9", "Fish"),
+            ("", "Fish"),
+            ("OLD-9", "Bivalve"),
+        ]);
+
+        let outcome = run_import(&recode_import(), biota_environment(sheet, samples_csv()));
+
+        let expected = "These rows cannot be given their new Sample code:
+The Sample Code \"OLD-9\" is not in the Samples CSV file: row(s) 3, 5
+No Sample Code: row(s) 4";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.saved_csv.is_empty());
+        assert!(
+            !outcome
+                .calls
+                .iter()
+                .any(|call| matches!(call, Call::Upload { .. })),
+            "{:?}",
+            outcome.calls
+        );
+    }
+
+    #[test]
+    fn a_dictionary_without_source_sample_code_stops_the_run() {
+        let sheet = biota_sheet(&[("OLD-1", "Fish")]);
+        let mut environment = biota_environment(sheet, samples_csv());
+        if let Some(fake) = environment.dkan.as_mut() {
+            fake.dictionary = json!({
+                "title": "Biota parameters",
+                "fields": [
+                    {"name": "sample_code", "title": "Sample Code*", "type": "string"},
+                    {"name": "taxa_group", "title": "Taxa group", "type": "string"},
+                ],
+            });
+        }
+
+        let outcome = run_import(&recode_import(), environment);
+
+        let expected = "The data dictionary has no field named \"source_sample_code\", which the importer fills in from the Samples CSV file with --sample-codes-from. Add it to the data dictionary and try again.";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.saved_csv.is_empty());
+    }
+
+    /// Before the password is asked
+    #[test]
+    fn a_csv_file_that_cannot_be_read_stops_the_run_before_connecting() {
+        let sheet = biota_sheet(&[("OLD-1", "Fish")]);
+        let mut environment = biota_environment(sheet, samples_csv());
+        environment.others.clear();
+
+        let outcome = run_import(&recode_import(), environment);
+
+        let error = outcome.error.unwrap_or_default();
+        let expected = "Cannot read the Samples CSV file \"data/sample_ds-1_2026-12-21.csv\": ";
+        assert!(error.starts_with(expected), "{error}");
+        assert!(outcome.connections.is_empty());
+    }
+
+    #[test]
+    fn a_csv_file_without_source_sample_codes_stops_the_run_before_connecting() {
+        let sheet = biota_sheet(&[("OLD-1", "Fish")]);
+        let csv = b"sample_code,name_of_sea\nONE-BLUE_C01_BLS24_BIO_000001,Balearic Sea\n".to_vec();
+
+        let outcome = run_import(&recode_import(), biota_environment(sheet, csv));
+
+        let expected = "\"data/sample_ds-1_2026-12-21.csv\": The Samples CSV file has no \"source_sample_code\" column.";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.connections.is_empty());
     }
 }

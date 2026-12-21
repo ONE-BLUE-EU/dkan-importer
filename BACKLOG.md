@@ -416,8 +416,16 @@ Code. With a placeholder institution (scratch copy), all 281 codes are distinct.
 - [ ] **PO (blocking BIRD):** which dataset; Institution Code (blank in 109 rows; CNR-IRSA or UNIMI?).
 - [ ] FYI to the PO: campaign codes ATL25, ATL26, BIR24 are not in the Case studies index (no
   longer in the codes).
-- [ ] Imports (local, then live): Samples with `--codes-from-seas`, Biota parameters; BIRD after
-  the PO's answers.
+- [x] Biota parameters point to their sample by the template Sample Code, which the Samples import
+  moves to source_sample_code. Importer `--sample-codes-from SAMPLES_CSV` (2026-12-21, user's
+  choice): each row takes the new code from the Samples import's saved CSV and keeps the template's
+  in source_sample_code; a row whose code is blank or not in the CSV stops the run. The Biota
+  parameters dictionary needs source_sample_code: `data/work/update-biota-parameters-dictionary.sh
+  <https base URL>` adds it after sample_code (local, then live).
+- Dry run (2026-12-21, `--check`, live Samples dictionary, Biota parameters dictionary + the field):
+  C01 90/90, C02 19/19, Megafauna 63/63 Samples and Biota parameters rows pass.
+- [ ] Imports (local, then live): per file, Samples with `--codes-from-seas`, then Biota parameters
+  with `--sample-codes-from` the CSV that Samples run saved; BIRD after the PO's answers.
 
 ## Sample imports with the index on the local site (2026-12-10)
 

@@ -558,6 +558,144 @@ fn assign_up_to(
     Ok(outcome)
 }
 
+/// The new Sample code of each template Sample Code, read from the CSV file of a Samples import:
+/// its [`SOURCE_SAMPLE_CODE_FIELD_NAME`] and [`SAMPLE_CODE_FIELD_NAME`] columns. For the sheets of a
+/// template that point to their sample by its template Sample Code, such as Biota parameters; see
+/// [`recode_sample_codes`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SampleCodeMap {
+    codes: HashMap<String, String>,
+}
+
+impl SampleCodeMap {
+    /// Refused unless the CSV file has both columns, at least one row with a Source Sample Code,
+    /// and one Sample code for each Source Sample Code
+    pub fn from_csv(csv: &[u8]) -> Result<SampleCodeMap, String> {
+        let mut reader = csv::Reader::from_reader(csv);
+        let headers = reader
+            .headers()
+            .map_err(|e| format!("The Samples CSV file cannot be read: {e}"))?
+            .clone();
+        let position = |name: &str| {
+            headers
+                .iter()
+                .position(|h| h.trim() == name)
+                .ok_or_else(|| format!("The Samples CSV file has no \"{name}\" column."))
+        };
+        let (code_at, source_at) = (
+            position(SAMPLE_CODE_FIELD_NAME)?,
+            position(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
+        );
+        let mut codes: HashMap<String, String> = HashMap::new();
+        for record in reader.records() {
+            let record = record.map_err(|e| format!("The Samples CSV file cannot be read: {e}"))?;
+            let source = key_text(record.get(source_at).unwrap_or_default());
+            let code = record.get(code_at).unwrap_or_default().trim();
+            if source.is_empty() {
+                continue;
+            }
+            if code.is_empty() {
+                return Err(format!(
+                    "The Samples CSV file gives no Sample code to the Source Sample Code \"{source}\"."
+                ));
+            }
+            match codes.get(&source) {
+                Some(known) if known != code => {
+                    return Err(format!(
+                        "The Samples CSV file gives the Source Sample Code \"{source}\" two Sample codes: \"{known}\" and \"{code}\"."
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    codes.insert(source, code.to_string());
+                }
+            }
+        }
+        if codes.is_empty() {
+            return Err("The Samples CSV file has no row with a Source Sample Code.".to_string());
+        }
+        Ok(SampleCodeMap { codes })
+    }
+
+    /// The new Sample code of the template Sample Code `source`, compared as [`key_text`]
+    pub fn code(&self, source: &str) -> Option<&str> {
+        self.codes.get(&key_text(source)).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.codes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.codes.is_empty()
+    }
+}
+
+/// Gives each row the new Sample code of its template Sample Code (the column `sample_code`), by
+/// `map`, keeping the template's in the column `source_sample_code`. Refused, changing nothing,
+/// when a row has no Sample Code or one the map does not have; every such row is named. Returns
+/// the number of rows given a code.
+pub fn recode_sample_codes(
+    headers: &mut Vec<String>,
+    rows: &mut [ParsedExcelRow],
+    map: &SampleCodeMap,
+    sample_code: &str,
+    source_sample_code: &str,
+) -> Result<usize, String> {
+    let Some(code_position) = column(headers, sample_code) else {
+        return Err(format!(
+            "The sheet has no \"{sample_code}\" column, needed to give the rows their new Sample code."
+        ));
+    };
+    let code_field = headers
+        .get(code_position)
+        .cloned()
+        .unwrap_or_else(|| sample_code.to_string());
+    let source_field = column(headers, source_sample_code)
+        .and_then(|i| headers.get(i).cloned())
+        .unwrap_or_else(|| source_sample_code.to_string());
+
+    let mut problems: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut codes: Vec<(usize, String, String)> = Vec::new();
+    for (index, (row_number, row)) in rows.iter().enumerate() {
+        let source = cell_text(row.get(&code_field));
+        let message = match map.code(&source) {
+            Some(code) => {
+                codes.push((index, source, code.to_string()));
+                continue;
+            }
+            None if source.is_empty() => "No Sample Code".to_string(),
+            None => format!("The Sample Code \"{source}\" is not in the Samples CSV file"),
+        };
+        match problems.iter_mut().find(|(m, _)| *m == message) {
+            Some((_, rows)) => rows.push(*row_number),
+            None => problems.push((message, vec![*row_number])),
+        }
+    }
+    if !problems.is_empty() {
+        let lines: Vec<String> = problems
+            .iter()
+            .map(|(message, rows)| format!("{message}: row(s) {}", row_list(rows)))
+            .collect();
+        return Err(format!(
+            "These rows cannot be given their new Sample code:\n{}",
+            lines.join("\n")
+        ));
+    }
+
+    if !headers.contains(&source_field) {
+        headers.insert(code_position.saturating_add(1), source_field.clone());
+    }
+    let given = codes.len();
+    for (index, source, code) in codes {
+        if let Some((_, row)) = rows.get_mut(index) {
+            row.insert(source_field.clone(), Value::String(source));
+            row.insert(code_field.clone(), Value::String(code));
+        }
+    }
+    Ok(given)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

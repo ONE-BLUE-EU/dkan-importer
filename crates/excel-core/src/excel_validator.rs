@@ -1688,6 +1688,23 @@ impl ExcelValidator {
         Ok(outcome)
     }
 
+    /// Gives each row the new Sample code of its template Sample Code, by `map`; see
+    /// [`crate::sample_code::recode_sample_codes`]
+    pub fn recode_sample_codes(
+        &mut self,
+        map: &crate::sample_code::SampleCodeMap,
+        sample_code: &str,
+        source_sample_code: &str,
+    ) -> std::result::Result<usize, String> {
+        crate::sample_code::recode_sample_codes(
+            &mut self.headers,
+            &mut self.rows,
+            map,
+            sample_code,
+            source_sample_code,
+        )
+    }
+
     /// The CSV record of a parsed row: one value per header, in header order
     fn csv_record(&self, json_obj: &Map<String, Value>) -> Vec<String> {
         let mut csv_record: Vec<String> = Vec::new();

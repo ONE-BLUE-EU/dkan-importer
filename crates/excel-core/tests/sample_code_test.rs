@@ -1079,3 +1079,150 @@ mod from_seas {
         assert_eq!(outcome.rows, 1);
     }
 }
+
+/// The new codes of a sheet that points to its samples by their template Sample Code
+mod from_samples_csv {
+    use excel_core::sample_code::{SampleCodeMap, recode_sample_codes};
+    use excel_core::serde_json::{Map, Value, json};
+
+    const CSV: &[u8] = b"sample_code,source_sample_code
+ONE-BLUE_C01_BLS24_BIO_000001,OLD-1
+ONE-BLUE_C01_BLS24_BIO_000001,OLD-1
+ONE-BLUE_C01_BLS24_BIO_000002,24019001
+";
+
+    fn map() -> SampleCodeMap {
+        SampleCodeMap::from_csv(CSV).unwrap()
+    }
+
+    fn rows(codes: &[Value]) -> Vec<(usize, Map<String, Value>)> {
+        codes
+            .iter()
+            .zip(2..)
+            .map(|(code, number)| {
+                let mut row = Map::new();
+                row.insert("Sample Code*".to_string(), code.clone());
+                row.insert("Taxa group".to_string(), json!("Fish"));
+                (number, row)
+            })
+            .collect()
+    }
+
+    fn headers() -> Vec<String> {
+        vec!["Sample Code*".to_string(), "Taxa group".to_string()]
+    }
+
+    #[test]
+    fn each_template_code_has_one_new_code() {
+        let map = map();
+
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.code("OLD-1"), Some("ONE-BLUE_C01_BLS24_BIO_000001"));
+        assert_eq!(
+            map.code(" 24019001.0 "),
+            Some("ONE-BLUE_C01_BLS24_BIO_000002")
+        );
+        assert_eq!(map.code("OLD-3"), None);
+    }
+
+    #[test]
+    fn csv_files_that_cannot_give_one_code_per_template_code_are_refused() {
+        let cases: [(&[u8], &str); 5] = [
+            (
+                b"sample_code,source_sample_code\nA,OLD-1\nB,OLD-1\n",
+                "The Samples CSV file gives the Source Sample Code \"OLD-1\" two Sample codes: \"A\" and \"B\".",
+            ),
+            (
+                b"sample_code,source_sample_code\n,OLD-1\n",
+                "The Samples CSV file gives no Sample code to the Source Sample Code \"OLD-1\".",
+            ),
+            (
+                b"sample_code,source_sample_code\nA,\n",
+                "The Samples CSV file has no row with a Source Sample Code.",
+            ),
+            (
+                b"source_sample_code\nOLD-1\n",
+                "The Samples CSV file has no \"sample_code\" column.",
+            ),
+            (
+                b"sample_code\nA\n",
+                "The Samples CSV file has no \"source_sample_code\" column.",
+            ),
+        ];
+        for (csv, expected) in cases {
+            assert_eq!(
+                SampleCodeMap::from_csv(csv),
+                Err(expected.to_string()),
+                "{}",
+                String::from_utf8_lossy(csv)
+            );
+        }
+    }
+
+    #[test]
+    fn rows_take_the_new_code_and_keep_the_template_one_next_to_it() {
+        let mut headers = headers();
+        let mut rows = rows(&[json!("OLD-1"), json!(24019001.0)]);
+
+        let given = recode_sample_codes(
+            &mut headers,
+            &mut rows,
+            &map(),
+            "Sample Code",
+            "Source Sample Code",
+        );
+
+        assert_eq!(given, Ok(2));
+        let expected_headers = ["Sample Code*", "Source Sample Code", "Taxa group"];
+        assert_eq!(headers, expected_headers);
+        let codes: Vec<(&Value, &Value)> = rows
+            .iter()
+            .map(|(_, row)| (&row["Sample Code*"], &row["Source Sample Code"]))
+            .collect();
+        let (first, second) = (
+            json!("ONE-BLUE_C01_BLS24_BIO_000001"),
+            json!("ONE-BLUE_C01_BLS24_BIO_000002"),
+        );
+        let (old_first, old_second) = (json!("OLD-1"), json!("24019001"));
+        assert_eq!(codes, vec![(&first, &old_first), (&second, &old_second)]);
+    }
+
+    /// A refusal names every row, and changes no row and no header
+    #[test]
+    fn rows_without_a_code_of_the_csv_file_are_refused_and_nothing_changes() {
+        let mut headers = headers();
+        let mut rows = rows(&[json!("OLD-1"), json!("OLD-9"), Value::Null, json!("OLD-9")]);
+        let before = (headers.clone(), rows.clone());
+
+        let given = recode_sample_codes(
+            &mut headers,
+            &mut rows,
+            &map(),
+            "Sample Code",
+            "Source Sample Code",
+        );
+
+        let expected = "These rows cannot be given their new Sample code:
+The Sample Code \"OLD-9\" is not in the Samples CSV file: row(s) 3, 5
+No Sample Code: row(s) 4";
+        assert_eq!(given, Err(expected.to_string()));
+        assert_eq!((headers, rows), before);
+    }
+
+    #[test]
+    fn a_sheet_without_the_sample_code_column_is_refused() {
+        let mut headers = vec!["Taxa group".to_string()];
+        let mut rows = Vec::new();
+
+        let given = recode_sample_codes(
+            &mut headers,
+            &mut rows,
+            &map(),
+            "Sample Code",
+            "Source Sample Code",
+        );
+
+        let expected = "The sheet has no \"Sample Code\" column, needed to give the rows their new Sample code.";
+        assert_eq!(given, Err(expected.to_string()));
+    }
+}

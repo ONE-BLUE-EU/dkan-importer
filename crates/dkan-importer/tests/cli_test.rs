@@ -514,6 +514,23 @@ fn number_after_without_codes_from_seas_is_refused() {
     );
 }
 
+/// The index gives a Sample sheet its codes; the Samples CSV file gives them to a sheet pointing to
+/// those samples
+#[test]
+fn sample_codes_from_with_index_is_refused() {
+    let output = run(&[
+        "--index",
+        "Master data index.xlsx",
+        "--sample-codes-from",
+        "sample.csv",
+    ]);
+
+    assert_usage_error(
+        &output,
+        "the argument '--index <PATH>' cannot be used with '--sample-codes-from <SAMPLES_CSV_FILE>'",
+    );
+}
+
 /// The index normalises Sample sheets; an unpivoted sheet holds analytical results
 #[test]
 fn index_with_unpivot_is_refused() {

@@ -14,7 +14,7 @@ use excel_core::master_index::{
 };
 use excel_core::sample_code::{
     CodeColumns, LargestNumbers, Places, SAMPLE_CODE_FIELD_NAME, SAMPLE_TAG_FIELD_NAME,
-    SOURCE_SAMPLE_CODE_FIELD_NAME,
+    SOURCE_SAMPLE_CODE_FIELD_NAME, SampleCodeMap,
 };
 use excel_core::serde_json::Value;
 use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
@@ -82,6 +82,9 @@ pub struct Import {
     pub index_file: Option<String>,
     /// With the index: where the case study and campaign of each row's new Sample code come from
     pub campaign: Campaign,
+    /// The path of the CSV file of a Samples import, as given: the rows' template Sample Codes are
+    /// replaced by the new codes it gives them; see [`SampleCodeMap`]. Not with the index.
+    pub sample_codes_from: Option<String>,
 }
 
 /// Where the case study and campaign of each row's new Sample code come from, with the index
@@ -200,6 +203,9 @@ fn header(import: &Import, dataset_name: &Name, dictionary_name: &Name) -> Vec<S
     if let Some(index_file) = &import.index_file {
         lines.push(format!("Master data index: {}", file_name(index_file)));
     }
+    if let Some(csv_file) = &import.sample_codes_from {
+        lines.push(format!("Samples CSV file: {}", file_name(csv_file)));
+    }
     match &import.mode {
         Mode::Upload(upload) => lines.extend([
             format!("Dataset Name: {dataset_name}"),
@@ -225,6 +231,8 @@ struct Reached<'a, D> {
     index: Option<MasterIndex>,
     /// The Excel files to number after, with their paths; see [`Campaign::FromSeas`]
     after: Vec<(String, Vec<u8>)>,
+    /// When given, with the CSV file's path; see [`Import::sample_codes_from`]
+    sample_codes: Option<(String, SampleCodeMap)>,
     /// Only shown when uploading
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
@@ -249,12 +257,18 @@ fn reach<'a, E: Environment>(
 ) -> std::result::Result<Reached<'a, E::Dkan>, Box<dyn std::error::Error>> {
     let (upload, base_url) = match &import.mode {
         Mode::Check { dictionary_file } => {
-            let (workbook, index, after) = read_inputs(import, environment)?;
+            let Inputs {
+                workbook,
+                index,
+                after,
+                sample_codes,
+            } = read_inputs(import, environment)?;
             return Ok(Reached {
                 destination: Destination::Checked,
                 workbook,
                 index,
                 after,
+                sample_codes,
                 dataset_name: Name::NotRead("checking: no dataset".to_string()),
                 data_dictionary: read_dictionary_file(environment, dictionary_file),
             });
@@ -263,7 +277,12 @@ fn reach<'a, E: Environment>(
         Mode::Upload(upload) => (upload, upload.base_url.parse::<HttpsUrl>()?),
     };
     // Before asking for the password
-    let (workbook, index, after) = read_inputs(import, environment)?;
+    let Inputs {
+        workbook,
+        index,
+        after,
+        sample_codes,
+    } = read_inputs(import, environment)?;
     let dkan = environment.connect(base_url.clone(), &upload.username)?;
     // A bad login must stop the run before anything is written
     dkan.check_login()?;
@@ -282,14 +301,20 @@ fn reach<'a, E: Environment>(
         workbook,
         index,
         after,
+        sample_codes,
         dataset_name,
         data_dictionary,
     })
 }
 
-/// The Excel file, the Master data index, when given, and the Excel files to number after, each
-/// with its path: one that cannot be read stops the run
-type Inputs = (Vec<u8>, Option<MasterIndex>, Vec<(String, Vec<u8>)>);
+/// The Excel file, the Master data index, when given, the Excel files to number after, each with
+/// its path, and the Samples CSV file's codes, when given: one that cannot be read stops the run
+struct Inputs {
+    workbook: Vec<u8>,
+    index: Option<MasterIndex>,
+    after: Vec<(String, Vec<u8>)>,
+    sample_codes: Option<(String, SampleCodeMap)>,
+}
 
 /// The Excel file and the Master data index, when given, and the Excel files to number after: a
 /// wrong one stops the run
@@ -326,7 +351,22 @@ fn read_inputs<E: Environment>(
             after.push((path.clone(), bytes));
         }
     }
-    Ok((workbook, index, after))
+    let sample_codes = match &import.sample_codes_from {
+        None => None,
+        Some(path) => {
+            let bytes = environment
+                .read_file(path)
+                .map_err(|e| format!("Cannot read the Samples CSV file \"{path}\": {e}"))?;
+            let map = SampleCodeMap::from_csv(&bytes).map_err(|e| format!("\"{path}\": {e}"))?;
+            Some((path.clone(), map))
+        }
+    };
+    Ok(Inputs {
+        workbook,
+        index,
+        after,
+        sample_codes,
+    })
 }
 
 /// The data dictionary in the file at `path`; see [`DataDictionary::from_item`]
@@ -471,6 +511,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         workbook,
         index,
         after,
+        sample_codes,
         data_dictionary,
         ..
     } = reached?;
@@ -528,6 +569,20 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
             })
         }
         None | Some(Unpivoting::Chemistry(_)) => None,
+    };
+
+    // Also before reading the sheets: the fields the Samples CSV file's codes go into
+    let recode = match sample_codes {
+        None => None,
+        Some((path, map)) => {
+            let titles = |name| field_title(&title_to_name_mapping, name, BY_SAMPLES_CSV);
+            Some(Recode {
+                sample_code: titles(SAMPLE_CODE_FIELD_NAME)?,
+                source_sample_code: titles(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
+                path,
+                map,
+            })
+        }
     };
 
     // Before this file's: the numbers its codes continue after
@@ -619,6 +674,18 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 &numbered_after,
             )?;
             log.info(&codes.line())?;
+        }
+        if let Some(recode) = &recode {
+            let rows = validator.recode_sample_codes(
+                &recode.map,
+                &recode.sample_code,
+                &recode.source_sample_code,
+            )?;
+            log.info(&format!(
+                "✅ Sample code given to {rows} row(s) from the Samples CSV file \"{}\" ({} sample(s))",
+                file_name(&recode.path),
+                recode.map.len()
+            ))?;
         }
         sheets.push(validator);
     }
@@ -736,6 +803,15 @@ enum Placing {
     Seas(SeaMapping),
 }
 
+/// The Samples CSV file's codes, and the titles of the data dictionary fields they go into; see
+/// [`Import::sample_codes_from`]
+struct Recode {
+    path: String,
+    map: SampleCodeMap,
+    sample_code: String,
+    source_sample_code: String,
+}
+
 /// The columns kept in the rows until their codes are given, though not dictionary fields
 fn held_columns(campaign: &Campaign) -> &'static [&'static str] {
     match campaign {
@@ -797,6 +873,7 @@ impl NumberAfter<'_> {
 /// What fills in the fields [`field_title`] looks for, to say why each is needed
 const BY_INDEX: &str = "with the Master data index";
 const BY_BIOASSAY: &str = "from the bioassay results with --unpivot-bioassay";
+const BY_SAMPLES_CSV: &str = "from the Samples CSV file with --sample-codes-from";
 
 /// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused
 /// when the dictionary has none, as the importer fills it in `by` some means

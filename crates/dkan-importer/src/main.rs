@@ -369,6 +369,23 @@ struct Args {
         verbatim_doc_comment
     )]
     number_after: Vec<String>,
+
+    /// Give each row the new Sample code of its template Sample Code, read from the CSV file
+    /// of the same template's Samples import (its source_sample_code and sample_code
+    /// columns), and keep the template's in source_sample_code. For the sheets that point to
+    /// their sample by its template Sample Code, such as Biota parameters: the data
+    /// dictionary needs a source_sample_code field. A row whose Sample Code is blank or not in
+    /// the CSV file stops the run, listing its rows.
+    ///
+    /// Example, after the Samples import saved sample_<dataset>_<time>.csv:
+    ///   dkan-importer ... --sheet-name "Biota parameters" --sample-codes-from sample_<dataset>_<time>.csv
+    #[arg(
+        long,
+        value_name = "SAMPLES_CSV_FILE",
+        conflicts_with = "index",
+        verbatim_doc_comment
+    )]
+    sample_codes_from: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -454,6 +471,7 @@ fn main() -> ExitCode {
         } else {
             Campaign::OfStations(arguments.campaign)
         },
+        sample_codes_from: arguments.sample_codes_from,
     };
     let mut environment = Terminal {
         password: arguments.password,
