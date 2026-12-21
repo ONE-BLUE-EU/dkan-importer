@@ -448,7 +448,7 @@ Code. With a placeholder institution (scratch copy), all 281 codes are distinct.
 - Verified on live: every Biota code recomputed independently from the workbooks and the Sea
   mapping (172, 0 problems); every Ecotoxicology row's sample_code = the code of all its tags in
   the PO's Samples (86, 0 problems); every Biota parameters row matched to its sample.
-- [ ] PO (draft "Re: [ONE-BLUE] More data", 2026-12-21): code year = collection year (ours; BLS23
+- [ ] PO (email "Re: [ONE-BLUE] More data" sent 2026-12-21, awaiting answer): code year = collection year (ours; BLS23
   for ESP25 rows sampled 2023) or campaign year (his example BA25)? "Adriatic Sea" (51 rows) →
   North/Middle (ours) or ADR? BIRD dataset and Institution Code. Ecotox analysis per sheet row and
   numbering across campaigns OK? Changing year or Adriatic means re-importing all Biota.
