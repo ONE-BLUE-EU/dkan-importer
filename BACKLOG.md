@@ -355,7 +355,7 @@ Coast; label "<Bioassay name> – <Main determinand>"; lab/method_link empty; NA
   on live (Spanish 71 groups, Iberian 44).
 - Dry run (live dictionaries and Samples, 2026-12-21): Spanish Coast 48 rows, MICROTOX_001–003;
   Iberian 38 rows, MICROTOX_004–005.
-- [ ] Imports: `data/work/import-bioassays.sh <https base URL>` (local, then live); it reads each
+- [x] Imports, local then live (2026-12-21 21:17): `data/work/import-bioassays.sh <https base URL>`; it reads each
   dataset's sample codes and tags from that site's datastore API (a local copy of prod's database
   has no uploaded files: the Samples file's download URL is a 404 there).
 - [x] Biota on local (2026-12-21, fresh prod sync): C01 90/90, C02 19/19, Megafauna 63/63 Samples /
@@ -444,8 +444,15 @@ Code. With a placeholder institution (scratch copy), all 281 codes are distinct.
   <https base URL>` adds it after sample_code (local, then live).
 - Dry run (2026-12-21, `--check`, live Samples dictionary, Biota parameters dictionary + the field):
   C01 90/90, C02 19/19, Megafauna 63/63 Samples and Biota parameters rows pass.
-- [ ] Imports (local, then live): per file, Samples with `--codes-from-seas`, then Biota parameters
-  with `--sample-codes-from` the CSV that Samples run saved; BIRD after the PO's answers.
+- [x] Imports, local then live (2026-12-21 21:17, `data/work/import-biota.sh`): C01, C02, Megafauna.
+- Verified on live: every Biota code recomputed independently from the workbooks and the Sea
+  mapping (172, 0 problems); every Ecotoxicology row's sample_code = the code of all its tags in
+  the PO's Samples (86, 0 problems); every Biota parameters row matched to its sample.
+- [ ] PO (draft "Re: [ONE-BLUE] More data", 2026-12-21): code year = collection year (ours; BLS23
+  for ESP25 rows sampled 2023) or campaign year (his example BA25)? "Adriatic Sea" (51 rows) →
+  North/Middle (ours) or ADR? BIRD dataset and Institution Code. Ecotox analysis per sheet row and
+  numbering across campaigns OK? Changing year or Adriatic means re-importing all Biota.
+- [ ] BIRD after the PO's answers (`--number-after` C01, C02, Megafauna).
 
 ## Sample imports with the index on the local site (2026-12-10)
 
