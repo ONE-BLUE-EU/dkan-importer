@@ -1,19 +1,32 @@
 //! Bioassay results: a sheet with one row per bioassay determinand (NOEC, EC20, EC50, ...) and
-//! one column per group of samples, such as `OBA-ST02-S-ECOTOX-A, B, C, D`. Unpivoting it gives
-//! one row per result and Sample Tag: a group's result is written once for each of its tags.
+//! one column per group of samples, such as `OBA-ST02-S-ECOTOX-A, B, C, D`. Each row is one
+//! analysis, given an id such as `MICROTOX_001` ([`next_analysis_id`]). Each result gives one row:
+//! the group's sample code, its tags, the result and the row's analysis id.
 //!
-//! Only the parts that need no sheet are here: reading a column header as a group of tags, and a
-//! cell as a result. The sheet is read by `ExcelValidator`, with
+//! Only the parts that need no sheet are here: reading a column header as a group of tags, a cell
+//! as a result, and the analysis ids. The sheet is read by `ExcelValidator`, with
 //! `ExcelValidatorBuilder::unpivot_bioassay`.
 
-/// The sheet of the same workbook that lists the samples, whose tags the sample columns must name
-pub const SAMPLE_SHEET: &str = "Sample";
-/// The column of [`SAMPLE_SHEET`] holding each sample's tag
-pub const SAMPLE_TAG_COLUMN: &str = "Sample Tag";
-/// The column of [`SAMPLE_SHEET`] holding the code each sample was given by its lab
-pub const SAMPLE_CODE_COLUMN: &str = "Sample Code";
+use crate::sample_code::SampleCodeMap;
+use std::collections::BTreeMap;
+
 /// The data dictionary field, by name, that receives each result
 pub const RESULT_VALUE_FIELD_NAME: &str = "result_value";
+/// The data dictionary field, by name, that receives the Sample Tags of each result's group
+pub const CONTRIBUTING_SAMPLES_FIELD_NAME: &str = "contributing_samples";
+/// The data dictionary field, by name, of each row's analysis id, in the Bioassays and the
+/// Analyses data dictionaries
+pub const ANALYSIS_ID_FIELD_NAME: &str = "analysis_id";
+/// The data dictionary field, by name, of the column naming each row's bioassay
+pub const BIOASSAY_NAME_FIELD_NAME: &str = "bioassay_name";
+/// The data dictionary field, by name, of the column naming each row's determinand
+pub const MAIN_DETERMINAND_FIELD_NAME: &str = "main_determinand";
+/// The Analyses data dictionary's field, by name, of each analysis's type
+pub const ANALYSIS_TYPE_FIELD_NAME: &str = "analysis_type";
+/// The Analyses data dictionary's field, by name, of each analysis's label
+pub const ANALYSIS_LABEL_FIELD_NAME: &str = "analysis_label";
+/// The type of every analysis of a bioassay results sheet
+pub const BIOASSAY_ANALYSIS_TYPE: &str = "Bioassay";
 
 /// What a cell holds when the bioassay gave no result for its samples. Matched ignoring case and
 /// surrounding spaces.
@@ -25,20 +38,67 @@ const QUALIFIERS: [char; 4] = ['≥', '≤', '>', '<'];
 /// Unpivot a bioassay results sheet.
 ///
 /// A column whose header is a data dictionary field is kept, copied to every row. A column whose
-/// header is a group of tags ([`TagGroup`]) naming tags of the workbook's [`SAMPLE_SHEET`] is a
-/// sample column: each of its results gives one row per tag, the tag going to `headers_column`
-/// and the result to `values_column`, and the tag's [`SAMPLE_CODE_COLUMN`] to
-/// `source_code_column`, when given. Any other column is ignored while it is empty, and refused
-/// once it holds data, as it can be neither.
+/// header is a group of tags ([`TagGroup`]) whose tags are all of one sample of `codes` is a
+/// sample column: each of its results gives one row, with the sample's code in
+/// `sample_code_column`, the group's tags in `contributing_column`, the result in `values_column`
+/// and the row's analysis id in `analysis_column`. Any other column is ignored while it is empty,
+/// and refused once it holds data, as it can be neither.
+///
+/// Every row of the sheet is one analysis, numbered by its `name_column` after `after`; see
+/// [`next_analysis_id`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct BioassayUnpivot {
-    /// The field that receives each Sample Tag
-    pub headers_column: String,
+    /// The sample code of each Sample Tag, as the Samples import gave them
+    pub codes: SampleCodeMap,
+    /// The largest analysis number of each prefix already given, by other sheets
+    pub after: AnalysisNumbers,
     /// The field that receives each result, as text: see [`BioassayResult`]
     pub values_column: String,
-    /// The field that receives the [`SAMPLE_CODE_COLUMN`] of each tag; `None` to leave the
-    /// codes out
-    pub source_code_column: Option<String>,
+    /// The field that receives the sample code of each result's group
+    pub sample_code_column: String,
+    /// The field that receives the tags of each result's group, joined with ", "
+    pub contributing_column: String,
+    /// The field that receives each row's analysis id
+    pub analysis_column: String,
+    /// The sheet column naming each row's bioassay, which its analysis id is made from
+    pub name_column: String,
+    /// The sheet column naming each row's determinand, which its analysis's label ends with
+    pub determinand_column: Option<String>,
+}
+
+/// The largest analysis number given for each prefix, such as `MICROTOX` → 3
+pub type AnalysisNumbers = BTreeMap<String, u32>;
+
+/// The prefix of the analysis ids of the bioassay `name`, ignoring case and surrounding spaces:
+/// `MICROTOX` for a Microtox assay, `CYTOTOX` for a cytotoxicity assay, `ECOTOX` for any other
+pub fn analysis_prefix(name: &str) -> &'static str {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case("Microtox assay") {
+        "MICROTOX"
+    } else if name.eq_ignore_ascii_case("Cytotoxicity assay") {
+        "CYTOTOX"
+    } else {
+        "ECOTOX"
+    }
+}
+
+/// The next analysis id of the bioassay `name`, such as `MICROTOX_004` after 3, counted in
+/// `numbers`; `None` when its prefix has no number left
+pub fn next_analysis_id(numbers: &mut AnalysisNumbers, name: &str) -> Option<String> {
+    let prefix = analysis_prefix(name);
+    let number = numbers.get(prefix).copied().unwrap_or(0).checked_add(1)?;
+    numbers.insert(prefix.to_string(), number);
+    Some(format!("{prefix}_{number:03}"))
+}
+
+/// One analysis of a bioassay results sheet: one of its rows
+#[derive(Clone, Debug, PartialEq)]
+pub struct Analysis {
+    pub id: String,
+    /// The bioassay's name and determinand, as `Microtox assay – EC50`
+    pub label: String,
+    /// The sheet row
+    pub row: usize,
 }
 
 /// The Sample Tags a sample column's header names: one tag, or a tag followed by the last part

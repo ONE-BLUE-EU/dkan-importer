@@ -61,6 +61,8 @@ struct FakeDkan {
     /// The CSV distribution the data dictionary already describes, if any
     previous: Option<&'static str>,
     fails: Option<Step>,
+    /// Other data dictionaries' `data`, by identifier, such as the Analyses one
+    others: Vec<(&'static str, Value)>,
 }
 
 impl FakeDkan {
@@ -88,7 +90,14 @@ impl Dkan for FakeDkan {
 
     fn data_dictionary(&self, id: &str) -> Result<DataDictionary> {
         self.call(Call::DataDictionary(id.to_string()), Step::DataDictionary)?;
-        let items = json!([{"identifier": "dd-1", "data": self.dictionary}]).to_string();
+        let (identifier, data) = self
+            .others
+            .iter()
+            .find(|(identifier, _)| *identifier == id)
+            .map_or(("dd-1", &self.dictionary), |(identifier, data)| {
+                (*identifier, data)
+            });
+        let items = json!([{"identifier": identifier, "data": data}]).to_string();
         DataDictionary::from_items(id, &items)
     }
 
@@ -280,6 +289,7 @@ fn dkan(previous: Option<&'static str>, fails: Option<Step>) -> FakeDkan {
         dictionary: samples_dictionary(),
         previous,
         fails,
+        others: Vec::new(),
     }
 }
 
@@ -2280,5 +2290,239 @@ No Sample Code: row(s) 4";
         let expected = "\"data/sample_ds-1_2026-12-21.csv\": The Samples CSV file has no \"source_sample_code\" column.";
         assert_eq!(outcome.error.as_deref(), Some(expected));
         assert!(outcome.connections.is_empty());
+    }
+}
+
+/// Bioassay results go up with their analyses, each CSV file with its own data dictionary
+mod bioassay_results {
+    use super::*;
+    use dkan_importer::import::BioassayRun;
+
+    const SAMPLES_CSV: &str = "data/sample_ds-1.csv";
+    const ANALYSES_ID: &str = "dd-an";
+    const ANALYSES_CSV: &str = "analyses_ds-1.csv";
+
+    fn bioassays_dictionary() -> Value {
+        json!({
+            "title": "Bioassays",
+            "fields": [
+                {"name": "sample_code", "title": "Sample code", "type": "string"},
+                {"name": "contributing_samples", "title": "Contributing samples", "type": "string"},
+                {"name": "bioassay_name", "title": "Bioassay name", "type": "string"},
+                {"name": "main_determinand", "title": "Main determinand", "type": "string"},
+                {"name": "result_value", "title": "Result value", "type": "string"},
+                {"name": "analysis_id", "title": "Analysis ID", "type": "string"},
+            ],
+        })
+    }
+
+    fn analyses_dictionary(label_type: &str) -> Value {
+        json!({
+            "title": "Analyses",
+            "fields": [
+                {"name": "analysis_id", "title": "Analysis ID", "type": "string",
+                 "constraints": {"required": true}},
+                {"name": "analysis_type", "title": "Analysis type", "type": "string"},
+                {"name": "analysis_label", "title": "Analysis label", "type": label_type},
+            ],
+        })
+    }
+
+    fn results_sheet() -> Vec<u8> {
+        test_workbook(&[
+            vec![
+                Text("Bioassay name"),
+                Text("Main determinand"),
+                Text("OBA-ST01-A, B"),
+            ],
+            vec![Text("Microtox assay"), Text("NOEC"), Text("≥121.2")],
+            vec![Text("Microtox assay"), Text("EC50"), Number(18.25)],
+        ])
+    }
+
+    fn bioassay_environment(analyses: Value, previous: Option<&'static str>) -> FakeEnvironment {
+        let mut fake = dkan(previous, None);
+        fake.dictionary = bioassays_dictionary();
+        fake.others = vec![(ANALYSES_ID, analyses)];
+        let mut environment = environment(results_sheet(), fake);
+        environment.others = vec![(
+            SAMPLES_CSV.to_string(),
+            b"sample_code,sample_tag\nCODE-01,OBA-ST01-A\nCODE-01,OBA-ST01-B\n".to_vec(),
+        )];
+        environment
+    }
+
+    fn bioassay_import() -> Import {
+        Import {
+            unpivot: Some(Unpivoting::Bioassay(BioassayRun {
+                analyses_dictionary: ANALYSES_ID.to_string(),
+                analyses_csv_file_name: ANALYSES_CSV.to_string(),
+                number_after: Vec::new(),
+            })),
+            sample_codes_from: Some(SAMPLES_CSV.to_string()),
+            ..import()
+        }
+    }
+
+    fn uploads(calls: &[Call]) -> Vec<(&str, &str)> {
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::Upload { file_name, csv } => Some((file_name.as_str(), csv.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn added(calls: &[Call]) -> Vec<(&str, &str)> {
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::AddDistribution {
+                    file_name,
+                    data_dictionary_url,
+                    ..
+                } => Some((file_name.as_str(), data_dictionary_url.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_results_and_their_analyses_are_added_each_with_its_data_dictionary() {
+        let outcome = run_import(
+            &bioassay_import(),
+            bioassay_environment(analyses_dictionary("string"), None),
+        );
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let results = "bioassay_name,main_determinand,sample_code,contributing_samples,result_value,analysis_id
+Microtox assay,NOEC,CODE-01,\"OBA-ST01-A, OBA-ST01-B\",≥121.2,MICROTOX_001
+Microtox assay,EC50,CODE-01,\"OBA-ST01-A, OBA-ST01-B\",18.25,MICROTOX_002
+";
+        let analyses = "analysis_id,analysis_type,analysis_label
+MICROTOX_001,Bioassay,Microtox assay – NOEC
+MICROTOX_002,Bioassay,Microtox assay – EC50
+";
+        assert_eq!(
+            uploads(&outcome.calls),
+            vec![(CSV_FILE_NAME, results), (ANALYSES_CSV, analyses)]
+        );
+        let analyses_url =
+            "https://dkan.example/api/1/metastore/schemas/data-dictionary/items/dd-an";
+        assert_eq!(
+            added(&outcome.calls),
+            vec![
+                (CSV_FILE_NAME, DICTIONARY_URL),
+                (ANALYSES_CSV, analyses_url)
+            ]
+        );
+        let saved: Vec<&str> = outcome
+            .saved_csv
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(saved, vec![CSV_FILE_NAME, ANALYSES_CSV]);
+        let logged = format!(
+            "✅ Uploaded {ANALYSES_CSV} and added it to dataset \"{DATASET_TITLE}\" (ds-1) as a new distribution\n"
+        );
+        assert!(outcome.log.contains(&logged), "{}", outcome.log);
+    }
+
+    /// The analyses replace the dataset's previous analyses, as the results replace its results
+    #[test]
+    fn previous_analyses_are_replaced_and_their_file_deleted() {
+        let outcome = run_import(
+            &bioassay_import(),
+            bioassay_environment(analyses_dictionary("string"), Some("old.csv")),
+        );
+
+        assert_eq!(outcome.error, None, "{:?}", outcome.error_log);
+        let deleted: Vec<&Call> = outcome
+            .calls
+            .iter()
+            .filter(|call| matches!(call, Call::Delete(_)))
+            .collect();
+        assert_eq!(deleted.len(), 2, "{:?}", outcome.calls);
+        assert!(
+            outcome
+                .log
+                .contains(", replacing old.csv, whose file was deleted\n"),
+            "{}",
+            outcome.log
+        );
+    }
+
+    /// Before anything is uploaded: analyses the dictionary refuses stop the run
+    #[test]
+    fn analyses_refused_by_their_dictionary_stop_the_run_before_any_upload() {
+        let outcome = run_import(
+            &bioassay_import(),
+            bioassay_environment(analyses_dictionary("integer"), None),
+        );
+
+        let error = outcome.error.unwrap_or_default();
+        assert!(error.starts_with("The analyses: "), "{error}");
+        assert!(uploads(&outcome.calls).is_empty(), "{:?}", outcome.calls);
+        assert!(outcome.saved_csv.is_empty());
+    }
+
+    /// Before the password is asked
+    #[test]
+    fn a_samples_csv_file_without_tags_stops_the_run_before_connecting() {
+        let mut environment = bioassay_environment(analyses_dictionary("string"), None);
+        environment.others = vec![(
+            SAMPLES_CSV.to_string(),
+            b"sample_code,source_sample_code\nCODE-01,OLD-1\n".to_vec(),
+        )];
+
+        let outcome = run_import(&bioassay_import(), environment);
+
+        let expected =
+            "\"data/sample_ds-1.csv\": The Samples CSV file has no \"sample_tag\" column.";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.connections.is_empty());
+    }
+
+    #[test]
+    fn without_the_samples_csv_file_the_run_stops_before_connecting() {
+        let import = Import {
+            sample_codes_from: None,
+            ..bioassay_import()
+        };
+
+        let outcome = run_import(
+            &import,
+            bioassay_environment(analyses_dictionary("string"), None),
+        );
+
+        let expected = "--unpivot-bioassay needs the Samples CSV file with --sample-codes-from, for the sample code of each result.";
+        assert_eq!(outcome.error.as_deref(), Some(expected));
+        assert!(outcome.connections.is_empty());
+    }
+
+    #[test]
+    fn an_analyses_dictionary_that_cannot_be_read_stops_the_run_before_reading_the_sheet() {
+        let import = Import {
+            unpivot: Some(Unpivoting::Bioassay(BioassayRun {
+                analyses_dictionary: "dd-missing".to_string(),
+                analyses_csv_file_name: ANALYSES_CSV.to_string(),
+                number_after: Vec::new(),
+            })),
+            ..bioassay_import()
+        };
+
+        let outcome = run_import(
+            &import,
+            bioassay_environment(analyses_dictionary("string"), None),
+        );
+
+        let error = outcome.error.unwrap_or_default();
+        assert!(
+            error.starts_with("The Analyses data dictionary \"dd-missing\": "),
+            "{error}"
+        );
+        assert!(uploads(&outcome.calls).is_empty());
+        assert!(!outcome.log.contains("Keeping"), "{}", outcome.log);
     }
 }

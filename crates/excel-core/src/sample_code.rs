@@ -558,19 +558,20 @@ fn assign_up_to(
     Ok(outcome)
 }
 
-/// The new Sample code of each template Sample Code, read from the CSV file of a Samples import:
-/// its [`SOURCE_SAMPLE_CODE_FIELD_NAME`] and [`SAMPLE_CODE_FIELD_NAME`] columns. For the sheets of a
-/// template that point to their sample by its template Sample Code, such as Biota parameters; see
-/// [`recode_sample_codes`].
+/// The new Sample code of each value of a key column, read from the CSV file of a Samples import:
+/// its key column and its [`SAMPLE_CODE_FIELD_NAME`] column. Keyed by
+/// [`SOURCE_SAMPLE_CODE_FIELD_NAME`] for the sheets of a template that point to their sample by
+/// its template Sample Code, such as Biota parameters (see [`recode_sample_codes`]), and by
+/// [`SAMPLE_TAG_FIELD_NAME`] for bioassay results, which name their samples by tag.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SampleCodeMap {
     codes: HashMap<String, String>,
 }
 
 impl SampleCodeMap {
-    /// Refused unless the CSV file has both columns, at least one row with a Source Sample Code,
-    /// and one Sample code for each Source Sample Code
-    pub fn from_csv(csv: &[u8]) -> Result<SampleCodeMap, String> {
+    /// Refused unless the CSV file has both columns, at least one row with a `key`, and one
+    /// Sample code for each `key`
+    pub fn from_csv(csv: &[u8], key: &str) -> Result<SampleCodeMap, String> {
         let mut reader = csv::Reader::from_reader(csv);
         let headers = reader
             .headers()
@@ -582,10 +583,7 @@ impl SampleCodeMap {
                 .position(|h| h.trim() == name)
                 .ok_or_else(|| format!("The Samples CSV file has no \"{name}\" column."))
         };
-        let (code_at, source_at) = (
-            position(SAMPLE_CODE_FIELD_NAME)?,
-            position(SOURCE_SAMPLE_CODE_FIELD_NAME)?,
-        );
+        let (code_at, source_at) = (position(SAMPLE_CODE_FIELD_NAME)?, position(key)?);
         let mut codes: HashMap<String, String> = HashMap::new();
         for record in reader.records() {
             let record = record.map_err(|e| format!("The Samples CSV file cannot be read: {e}"))?;
@@ -596,13 +594,13 @@ impl SampleCodeMap {
             }
             if code.is_empty() {
                 return Err(format!(
-                    "The Samples CSV file gives no Sample code to the Source Sample Code \"{source}\"."
+                    "The Samples CSV file gives no Sample code to the {key} \"{source}\"."
                 ));
             }
             match codes.get(&source) {
                 Some(known) if known != code => {
                     return Err(format!(
-                        "The Samples CSV file gives the Source Sample Code \"{source}\" two Sample codes: \"{known}\" and \"{code}\"."
+                        "The Samples CSV file gives the {key} \"{source}\" two Sample codes: \"{known}\" and \"{code}\"."
                     ));
                 }
                 Some(_) => {}
@@ -612,12 +610,12 @@ impl SampleCodeMap {
             }
         }
         if codes.is_empty() {
-            return Err("The Samples CSV file has no row with a Source Sample Code.".to_string());
+            return Err(format!("The Samples CSV file has no row with a {key}."));
         }
         Ok(SampleCodeMap { codes })
     }
 
-    /// The new Sample code of the template Sample Code `source`, compared as [`key_text`]
+    /// The new Sample code of the key `source`, compared as [`key_text`]
     pub fn code(&self, source: &str) -> Option<&str> {
         self.codes.get(&key_text(source)).map(String::as_str)
     }

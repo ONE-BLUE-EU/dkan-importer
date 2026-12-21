@@ -1092,7 +1092,7 @@ ONE-BLUE_C01_BLS24_BIO_000002,24019001
 ";
 
     fn map() -> SampleCodeMap {
-        SampleCodeMap::from_csv(CSV).unwrap()
+        SampleCodeMap::from_csv(CSV, "source_sample_code").unwrap()
     }
 
     fn rows(codes: &[Value]) -> Vec<(usize, Map<String, Value>)> {
@@ -1130,15 +1130,15 @@ ONE-BLUE_C01_BLS24_BIO_000002,24019001
         let cases: [(&[u8], &str); 5] = [
             (
                 b"sample_code,source_sample_code\nA,OLD-1\nB,OLD-1\n",
-                "The Samples CSV file gives the Source Sample Code \"OLD-1\" two Sample codes: \"A\" and \"B\".",
+                "The Samples CSV file gives the source_sample_code \"OLD-1\" two Sample codes: \"A\" and \"B\".",
             ),
             (
                 b"sample_code,source_sample_code\n,OLD-1\n",
-                "The Samples CSV file gives no Sample code to the Source Sample Code \"OLD-1\".",
+                "The Samples CSV file gives no Sample code to the source_sample_code \"OLD-1\".",
             ),
             (
                 b"sample_code,source_sample_code\nA,\n",
-                "The Samples CSV file has no row with a Source Sample Code.",
+                "The Samples CSV file has no row with a source_sample_code.",
             ),
             (
                 b"source_sample_code\nOLD-1\n",
@@ -1151,7 +1151,7 @@ ONE-BLUE_C01_BLS24_BIO_000002,24019001
         ];
         for (csv, expected) in cases {
             assert_eq!(
-                SampleCodeMap::from_csv(csv),
+                SampleCodeMap::from_csv(csv, "source_sample_code"),
                 Err(expected.to_string()),
                 "{}",
                 String::from_utf8_lossy(csv)

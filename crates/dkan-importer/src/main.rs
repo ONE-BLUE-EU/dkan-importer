@@ -8,7 +8,9 @@ use clap::{CommandFactory, Parser};
 use dkan_importer::{
     dkan::{HttpDkan, HttpsUrl},
     error_log::append_error_to_log,
-    import::{Campaign, Environment, Import, Mode, SheetNames, Unpivoting, Upload, run},
+    import::{
+        BioassayRun, Campaign, Environment, Import, Mode, SheetNames, Unpivoting, Upload, run,
+    },
     run_log::RunLog,
     utils::RunFiles,
 };
@@ -124,36 +126,44 @@ struct Args {
     )]
     unpivot_chemistry: bool,
 
-    /// Unpivot a sheet of bioassay results: one row per result and Sample Tag.
+    /// Unpivot a sheet of bioassay results: one row per result, and one
+    /// analysis per sheet row.
     ///
     /// Columns whose headers are data dictionary fields are copied to every
     /// row. Every other column with data must be headed by the Sample Tags of
-    /// its samples, all in the Sample sheet of the same file: one tag, or a
+    /// one sample of the Samples CSV file (--sample-codes-from): one tag, or a
     /// tag followed by the last part of the others, as in
     /// "OBA-ST02-S-ECOTOX-A, B, C, D" for four tags ending in A, B, C and D.
-    /// Each result gives one row per tag: the tag goes to the field named
-    /// sample_tag, the result to result_value, and the tag's Sample Code in
-    /// the Sample sheet to source_sample_code, when the data dictionary has
-    /// it. An empty column that is neither is ignored, and named in the run
-    /// log.
+    /// Each result gives one row: the sample's code goes to sample_code, the
+    /// tags to contributing_samples, the result to result_value, and its sheet
+    /// row's analysis id to analysis_id. An empty column that is neither is
+    /// ignored, and named in the run log.
+    ///
+    /// Each sheet row is one analysis, its id made from its Bioassay name:
+    /// MICROTOX_001 for a Microtox assay, CYTOTOX_001 for a cytotoxicity
+    /// assay, ECOTOX_001 for any other, numbered after --analyses-number-after.
+    /// The analyses (analysis_id, analysis_type "Bioassay", analysis_label
+    /// "<Bioassay name> – <Main determinand>") are validated with the Analyses
+    /// data dictionary and saved, and uploaded, as a second CSV file.
     ///
     /// A result is a number, or a number after ≥, ≤, > or <, uploaded as
     /// text (≥242.4). NA and - mean no result, giving no row; they are listed
     /// in the run log. Anything else stops the run, listing its cells.
     ///
     /// Example:
-    ///   dkan-importer ... --sheet-name "Bioassays" --unpivot-bioassay
+    ///   dkan-importer ... --sheet-name "Bioassays" --unpivot-bioassay \
+    ///     --sample-codes-from samples.csv --analyses-dictionary-id <UUID>
     ///
-    ///   Main determinand | OBA-ST02-S-ECOTOX-A, B
-    ///   EC50             | ≥242.4
+    ///   Bioassay name  | Main determinand | OBA-ST02-S-ECOTOX-A, B
+    ///   Microtox assay | EC50             | ≥242.4
     ///
     ///   becomes
     ///
-    ///   Main determinand | Sample Tag          | Result value
-    ///   EC50             | OBA-ST02-S-ECOTOX-A | ≥242.4
-    ///   EC50             | OBA-ST02-S-ECOTOX-B | ≥242.4
+    ///   Bioassay name  | Main determinand | sample_code     | contributing_samples                     | result_value | analysis_id
+    ///   Microtox assay | EC50             | ONE-BLUE_..._01 | OBA-ST02-S-ECOTOX-A, OBA-ST02-S-ECOTOX-B | ≥242.4       | MICROTOX_001
     #[arg(
         long,
+        requires = "sample_codes_from",
         conflicts_with_all = ["unpivot_chemistry", "headers_column", "values_column", "values_markers", "marker_limits"],
         help_heading = "Unpivot",
         verbatim_doc_comment
@@ -386,6 +396,45 @@ struct Args {
         verbatim_doc_comment
     )]
     sample_codes_from: Option<String>,
+
+    /// With --unpivot-bioassay: the UUID of the Analyses data dictionary, which
+    /// validates the analyses uploaded beside the results. Not with --check.
+    #[arg(
+        long,
+        value_name = "UUID",
+        requires = "unpivot_bioassay",
+        conflicts_with = "check",
+        help_heading = "Unpivot",
+        verbatim_doc_comment
+    )]
+    analyses_dictionary_id: Option<String>,
+
+    /// With --unpivot-bioassay and --check: the Analyses data dictionary file,
+    /// as <site>/api/1/metastore/schemas/data-dictionary/items/<UUID> serves it.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["unpivot_bioassay", "check"],
+        help_heading = "Unpivot",
+        verbatim_doc_comment
+    )]
+    analyses_dictionary_file: Option<String>,
+
+    /// With --unpivot-bioassay: number the analyses after those of the same
+    /// sheet of this Excel file, as unique across files. Repeat it for several
+    /// files, in the order they are numbered in: the same files in the same
+    /// order always give the same ids.
+    ///
+    /// Example, the second of two campaigns:
+    ///   dkan-importer ... --unpivot-bioassay --analyses-number-after first.xlsx
+    #[arg(
+        long,
+        value_name = "EXCEL_FILE",
+        requires = "unpivot_bioassay",
+        help_heading = "Unpivot",
+        verbatim_doc_comment
+    )]
+    analyses_number_after: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -452,7 +501,49 @@ fn main() -> ExitCode {
             eprintln!("❌ --unpivot-chemistry requires --headers-column");
             return ExitCode::FAILURE;
         }
-        (false, _) => arguments.unpivot_bioassay.then_some(Unpivoting::Bioassay),
+        (false, _) if arguments.unpivot_bioassay => {
+            let analyses_dictionary = match (
+                &mode,
+                arguments.analyses_dictionary_id,
+                arguments.analyses_dictionary_file,
+            ) {
+                (Mode::Upload(_), Some(id), None) => id,
+                (Mode::Check { .. }, None, Some(file)) => file,
+                (Mode::Upload(_), ..) => Args::command()
+                    .error(
+                        ErrorKind::MissingRequiredArgument,
+                        "--unpivot-bioassay needs --analyses-dictionary-id, for the analyses uploaded beside the results",
+                    )
+                    .exit(),
+                (Mode::Check { .. }, ..) => Args::command()
+                    .error(
+                        ErrorKind::MissingRequiredArgument,
+                        "--unpivot-bioassay with --check needs --analyses-dictionary-file",
+                    )
+                    .exit(),
+            };
+            // Named like the results' file, as if its sheet were "Analyses"
+            let analyses_sheet = match SheetNames::new(vec!["Analyses".to_string()]) {
+                Ok(sheet) => sheet,
+                Err(e) => {
+                    eprintln!("❌ {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let analyses_files = RunFiles::now(
+                match &mode {
+                    Mode::Upload(upload) => &upload.dataset_id,
+                    Mode::Check { .. } => "check",
+                },
+                &analyses_sheet,
+            );
+            Some(Unpivoting::Bioassay(BioassayRun {
+                analyses_dictionary,
+                analyses_csv_file_name: analyses_files.csv,
+                number_after: arguments.analyses_number_after,
+            }))
+        }
+        (false, _) => None,
     };
     let import = Import {
         excel_file: arguments.excel_file,

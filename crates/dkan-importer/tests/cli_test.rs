@@ -659,7 +659,7 @@ fn unpivot_bioassay_with_another_way_of_reading_the_sheet_is_refused() {
         &["--values-column", "Result value"],
     ];
     for other in others {
-        let mut arguments = vec!["--unpivot-bioassay"];
+        let mut arguments = vec!["--unpivot-bioassay", "--sample-codes-from", "samples.csv"];
         arguments.extend_from_slice(other);
 
         let output = run(&arguments);
@@ -668,51 +668,132 @@ fn unpivot_bioassay_with_another_way_of_reading_the_sheet_is_refused() {
     }
 }
 
+/// The sample code of each result comes from the Samples CSV file
+#[test]
+fn unpivot_bioassay_without_the_samples_csv_file_is_refused() {
+    let output = run(&["--unpivot-bioassay"]);
+
+    assert_usage_error(
+        &output,
+        "the following required arguments were not provided:\n  --sample-codes-from <SAMPLES_CSV_FILE>",
+    );
+}
+
+/// The analyses need their dictionary: its UUID when uploading, its file with --check
+#[test]
+fn unpivot_bioassay_without_the_analyses_dictionary_is_refused() {
+    let upload = run(&["--unpivot-bioassay", "--sample-codes-from", "samples.csv"]);
+    assert_usage_error(
+        &upload,
+        "--unpivot-bioassay needs --analyses-dictionary-id, for the analyses uploaded beside the results",
+    );
+
+    let dir = new_run_dir("check-bioassay-no-analyses-dictionary");
+    let output = check_in(
+        &dir,
+        b"not read",
+        &[
+            "--dictionary-file",
+            "bioassays.json",
+            "--unpivot-bioassay",
+            "--sample-codes-from",
+            "samples.csv",
+        ],
+    );
+    assert_usage_error(
+        &output,
+        "--unpivot-bioassay with --check needs --analyses-dictionary-file",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_analyses_dictionary_options_are_only_for_bioassays_in_their_mode() {
+    let file_without_check = run(&[
+        "--unpivot-bioassay",
+        "--sample-codes-from",
+        "samples.csv",
+        "--analyses-dictionary-file",
+        "analyses.json",
+    ]);
+    assert_usage_error(&file_without_check, "--check");
+
+    let without_bioassays: [&[&str]; 3] = [
+        &["--analyses-dictionary-id", "dd-an"],
+        &["--analyses-dictionary-file", "analyses.json"],
+        &["--analyses-number-after", "first.xlsx"],
+    ];
+    for arguments in without_bioassays {
+        let output = run(arguments);
+
+        assert_usage_error(&output, "--unpivot-bioassay");
+    }
+}
+
 /// The Bioassays data dictionary as DKAN serves it: names and titles
 const BIOASSAYS_DICTIONARY: &str = r#"{"identifier": "dd-bio", "data": {"title": "Bioassays", "fields": [
-    {"name": "sample_tag", "title": "Sample Tag", "type": "string"},
-    {"name": "source_sample_code", "title": "Source Sample Code", "type": "string"},
+    {"name": "sample_code", "title": "Sample code", "type": "string"},
+    {"name": "contributing_samples", "title": "Contributing samples", "type": "string"},
     {"name": "bioassay_name", "title": "Bioassay name", "type": "string"},
     {"name": "main_determinand", "title": "Main determinand", "type": "string"},
     {"name": "result_value", "title": "Result value", "type": "string"},
-    {"name": "result_unit", "title": "Unit", "type": "string"}]}}"#;
+    {"name": "result_unit", "title": "Unit", "type": "string"},
+    {"name": "analysis_id", "title": "Analysis ID", "type": "string"}]}}"#;
 
-/// The whole bioassay unpivot, offline: each group of tags gives one row per tag, named by
-/// the Sample sheet of the same workbook
-#[test]
-fn a_bioassay_sheet_is_checked_into_one_row_per_result_and_tag() {
+/// The Analyses data dictionary as DKAN serves it
+const ANALYSES_DICTIONARY: &str = r#"{"identifier": "dd-an", "data": {"title": "Analyses", "fields": [
+    {"name": "analysis_id", "title": "Analysis ID", "type": "string", "constraints": {"required": true}},
+    {"name": "analysis_type", "title": "Analysis type", "type": "string"},
+    {"name": "analysis_label", "title": "Analysis label", "type": "string"},
+    {"name": "lab", "title": "Laboratory", "type": "string"}]}}"#;
+
+/// The Samples CSV file of the campaign, as a Samples import saves it
+const SAMPLES_CSV: &str = "sample_code,sample_tag,sample_description
+ONE-BLUE_C02_IBR26_ST01_SW_000001,OBA-ST01-S-ECOTOX-A,Surface
+ONE-BLUE_C02_IBR26_ST01_SW_000001,OBA-ST01-S-ECOTOX-B,Surface
+";
+
+/// The results sheet of a campaign: one group of two tags, one row per determinand
+fn bioassay_workbook(name: &'static str) -> Vec<u8> {
     use excel_core::test_utils::Cell::{Number, Text};
-    let dir = new_run_dir("check-bioassay");
-    std::fs::write(dir.join("bioassays.json"), BIOASSAYS_DICTIONARY).unwrap();
     let results = [
         vec![
             Text("Bioassay name"),
             Text("Main determinand"),
             Text("OBA-ST01-S-ECOTOX-A, B"),
         ],
-        vec![Text("Microtox"), Text("NOEC"), Text("≥121.2")],
-        vec![Text("Microtox"), Text("EC20"), Text("-")],
-        vec![Text("Microtox"), Text("EC50"), Number(18.25)],
+        vec![Text(name), Text("NOEC"), Text("≥121.2")],
+        vec![Text(name), Text("EC20"), Text("-")],
+        vec![Text(name), Text("EC50"), Number(18.25)],
     ];
-    let samples = [
-        vec![Text("Sample Code"), Text("Sample Tag")],
-        vec![Text("LAB-A"), Text("OBA-ST01-S-ECOTOX-A")],
-        vec![Text("LAB-B"), Text("OBA-ST01-S-ECOTOX-B")],
-    ];
-    let excel = excel_core::test_utils::test_workbook_with_sheets(&[
-        ("Bioassays", &results),
-        ("Sample", &samples),
-    ]);
+    excel_core::test_utils::test_workbook_with_sheets(&[("Bioassays", &results)])
+}
+
+/// The whole bioassay unpivot, offline: each result gives one row with its sample's code and its
+/// group's tags, each sheet row one analysis, numbered after another file's, in a second CSV file
+#[test]
+fn a_bioassay_sheet_is_checked_into_one_row_per_result_and_its_analyses() {
+    let dir = new_run_dir("check-bioassay");
+    std::fs::write(dir.join("bioassays.json"), BIOASSAYS_DICTIONARY).unwrap();
+    std::fs::write(dir.join("analyses.json"), ANALYSES_DICTIONARY).unwrap();
+    std::fs::write(dir.join("samples.csv"), SAMPLES_CSV).unwrap();
+    std::fs::write(dir.join("first.xlsx"), bioassay_workbook("Microtox assay")).unwrap();
 
     let output = check_in(
         &dir,
-        &excel,
+        &bioassay_workbook("Microtox assay"),
         &[
             "--dictionary-file",
             "bioassays.json",
             "--sheet-name",
             "Bioassays",
             "--unpivot-bioassay",
+            "--sample-codes-from",
+            "samples.csv",
+            "--analyses-dictionary-file",
+            "analyses.json",
+            "--analyses-number-after",
+            "first.xlsx",
         ],
     );
 
@@ -727,48 +808,79 @@ fn a_bioassay_sheet_is_checked_into_one_row_per_result_and_tag() {
             .replace(".run.txt", ".csv"),
     );
     let csv = std::fs::read_to_string(&csv_path).unwrap();
-    let expected = "bioassay_name,main_determinand,sample_tag,result_value,source_sample_code
-Microtox,NOEC,OBA-ST01-S-ECOTOX-A,≥121.2,LAB-A
-Microtox,NOEC,OBA-ST01-S-ECOTOX-B,≥121.2,LAB-B
-Microtox,EC50,OBA-ST01-S-ECOTOX-A,18.25,LAB-A
-Microtox,EC50,OBA-ST01-S-ECOTOX-B,18.25,LAB-B
+    let expected = "bioassay_name,main_determinand,sample_code,contributing_samples,result_value,analysis_id
+Microtox assay,NOEC,ONE-BLUE_C02_IBR26_ST01_SW_000001,\"OBA-ST01-S-ECOTOX-A, OBA-ST01-S-ECOTOX-B\",≥121.2,MICROTOX_004
+Microtox assay,EC50,ONE-BLUE_C02_IBR26_ST01_SW_000001,\"OBA-ST01-S-ECOTOX-A, OBA-ST01-S-ECOTOX-B\",18.25,MICROTOX_006
 ";
     assert_eq!(csv, expected);
+    let analyses: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("analyses_") && name.ends_with(".csv"))
+        .collect();
+    let [analyses] = analyses.as_slice() else {
+        panic!("one analyses CSV file expected: {analyses:?}");
+    };
+    let analyses = std::fs::read_to_string(dir.join(analyses)).unwrap();
+    let expected = "analysis_id,analysis_type,analysis_label
+MICROTOX_004,Bioassay,Microtox assay – NOEC
+MICROTOX_005,Bioassay,Microtox assay – EC20
+MICROTOX_006,Bioassay,Microtox assay – EC50
+";
+    assert_eq!(analyses, expected);
     let log = std::fs::read_to_string(&log_path).unwrap();
-    assert!(
-        log.contains("of 2 Sample Tag(s) into Sample Tag / Result value: 4 row(s); 1 NA or - (no result) cell(s) skipped."),
-        "{log}"
-    );
+    let logged = [
+        "✅ Analyses numbered after those of \"first.xlsx\": MICROTOX 3",
+        "into one row per result: 2 row(s) of 3 analysis(es) (MICROTOX_004 to MICROTOX_006); 1 NA or - (no result) cell(s) skipped.",
+        "✅ 3 analysis(es) validated with the data dictionary \"Analyses\"",
+    ];
+    for line in logged {
+        assert!(log.contains(line), "{line}\n{log}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The results have nowhere to go without the field named result_value
+/// Each field the importer fills in must be in its data dictionary
 #[test]
-fn a_bioassay_check_against_a_dictionary_without_result_value_is_refused() {
-    use excel_core::test_utils::Cell::Text;
-    let dir = new_run_dir("check-bioassay-no-result-value");
-    let dictionary = BIOASSAYS_DICTIONARY.replace("result_value", "other_value");
-    std::fs::write(dir.join("bioassays.json"), dictionary).unwrap();
-    let excel = excel_core::test_utils::test_workbook_with_sheets(&[
-        ("Bioassays", &[vec![Text("Bioassay name")]]),
-        ("Sample", &[vec![Text("Sample Tag")]]),
-    ]);
+fn a_bioassay_check_against_dictionaries_without_the_fields_filled_in_is_refused() {
+    let cases = [
+        (
+            BIOASSAYS_DICTIONARY.replace("\"analysis_id\"", "\"other_id\""),
+            ANALYSES_DICTIONARY.to_string(),
+            "The data dictionary has no field named \"analysis_id\", which the importer fills in from the bioassay results with --unpivot-bioassay. Add it to the data dictionary and try again.",
+        ),
+        (
+            BIOASSAYS_DICTIONARY.to_string(),
+            ANALYSES_DICTIONARY.replace("\"analysis_label\"", "\"other_label\""),
+            "The Analyses data dictionary: The data dictionary has no field named \"analysis_label\", which the importer fills in with the analyses of the bioassay results. Add it to the data dictionary and try again.",
+        ),
+    ];
+    for (bioassays, analyses, expected) in cases {
+        let dir = new_run_dir("check-bioassay-missing-field");
+        std::fs::write(dir.join("bioassays.json"), bioassays).unwrap();
+        std::fs::write(dir.join("analyses.json"), analyses).unwrap();
+        std::fs::write(dir.join("samples.csv"), SAMPLES_CSV).unwrap();
 
-    let output = check_in(
-        &dir,
-        &excel,
-        &[
-            "--dictionary-file",
-            "bioassays.json",
-            "--sheet-name",
-            "Bioassays",
-            "--unpivot-bioassay",
-        ],
-    );
+        let output = check_in(
+            &dir,
+            &bioassay_workbook("Microtox assay"),
+            &[
+                "--dictionary-file",
+                "bioassays.json",
+                "--sheet-name",
+                "Bioassays",
+                "--unpivot-bioassay",
+                "--sample-codes-from",
+                "samples.csv",
+                "--analyses-dictionary-file",
+                "analyses.json",
+            ],
+        );
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    let expected = "The data dictionary has no field named \"result_value\", which the importer fills in from the bioassay results with --unpivot-bioassay. Add it to the data dictionary and try again.";
-    assert!(stderr.contains(expected), "{stderr}");
-    let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(expected), "{expected}\n{stderr}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

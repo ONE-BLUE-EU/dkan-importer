@@ -337,10 +337,27 @@ the same numbering. **Answered 2026-12-10**; each answer is under its question.
   and station are unique. (Aegean has 4 groups of blank-code rows that share all of those, e.g.
   6 rows at OB1, bottom seawater, 2025-01-08 09:54:32, rows from 144. Own number each, as he says.)
 
-### Bioassays: Vibrio fischeri results (2026-12-19)
-Imported on https://localhost with `--unpivot-bioassay`: Spanish Coast 168 rows, Iberian 132 rows, every row matched to its sample by Sample Tag + source_sample_code.
-- [ ] Live: run `data/work/update-bioassays-dictionary.sh https://<live>` (7 titles set to the template headers, `source_sample_code` added), then the same two imports.
-- [ ] Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D).
+### Bioassays (Ecotoxicology): Vibrio fischeri results (2026-12-19, model 2026-12-21)
+The PO redesigned the Bioassays dictionary on live on 2026-12-21 (sample_tag/source_sample_code
+dropped) and set the model by email ("Re: [ONE-BLUE] More data", 17:28):
+- one Bioassays row per reported result (not per tag); `sample_code` = the group's sample code,
+  `contributing_samples` = its full Sample Tags joined with ", "; qualifiers (≥ <) kept;
+- one Analysis per row (`analysis_id` MICROTOX_/CYTOTOX_/ECOTOX_ + number by Bioassay name,
+  `analysis_type` "Bioassay"), the campaign's analyses in their own CSV (Analyses dictionary
+  001f2c1b).
+Our reading (no PO question, re-import if wrong): "per row" = per sheet row (NOEC, EC20, EC50:
+3 analyses for Spanish Coast), numbers unique across campaigns, 3 digits, Iberian after Spanish
+Coast; label "<Bioassay name> – <Main determinand>"; lab/method_link empty; NA cells give no row.
+- [x] Importer: `--unpivot-bioassay` now needs `--sample-codes-from` (the dataset's Samples CSV,
+  by sample_tag) and `--analyses-dictionary-id` (`--analyses-dictionary-file` with --check);
+  `--analyses-number-after EXCEL_FILE`. Uploads the analyses CSV after the results; both are
+  validated before anything is saved or uploaded. Every group of a sheet maps to one sample code
+  on live (Spanish 71 groups, Iberian 44).
+- Dry run (live dictionaries and Samples, 2026-12-21): Spanish Coast 48 rows, MICROTOX_001–003;
+  Iberian 38 rows, MICROTOX_004–005.
+- [ ] Imports: `data/work/import-bioassays.sh <https base URL>` (local, then live); it downloads
+  each dataset's Samples CSV from that site.
+- [ ] Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D; `data/work/bioassay-edits-2026-12-19.csv`).
 - [ ] `--check` file names carry only sheet and second: two checks in the same second overwrite each other's CSV. Add the Excel file's name.
 - [ ] Two titles copy template typos ("differring", "Cathegorial"): fix in the templates and titles together, or keep.
 

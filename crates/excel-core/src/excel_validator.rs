@@ -11,6 +11,7 @@ use crate::bioassay::BioassayUnpivot;
 use crate::utils::normalize_string;
 
 mod bioassay_rows;
+pub use bioassay_rows::bioassay_analysis_numbers;
 
 /// Written in place of an empty Number cell in the exported CSV.
 ///
@@ -780,6 +781,8 @@ struct ProcessedSheet {
     problems: Vec<String>,
     /// The markers allowed in the values field, when an unpivot sends its cells to a text field
     values_markers: Option<ValuesMarkers>,
+    /// The analyses of a bioassay results sheet, one per row; see [`BioassayUnpivot`]
+    analyses: Vec<crate::bioassay::Analysis>,
 }
 
 /// Why the rows read cannot be imported. Its message lists the problems, then the summary of the
@@ -931,6 +934,7 @@ pub struct ExcelValidator {
     converted_rows: Vec<ConvertedRow>,
     problems: Vec<String>,
     values_markers: Option<ValuesMarkers>,
+    analyses: Vec<crate::bioassay::Analysis>,
 }
 
 pub struct ExcelValidatorBuilder {
@@ -1281,6 +1285,7 @@ impl ExcelValidatorBuilder {
             converted_rows: Vec::new(),
             problems: Vec::new(),
             values_markers: None,
+            analyses: Vec::new(),
         };
 
         // Process Excel rows once during build
@@ -1310,6 +1315,7 @@ impl ExcelValidatorBuilder {
             converted_rows: sheet.converted_rows,
             problems: sheet.problems,
             values_markers: sheet.values_markers,
+            analyses: sheet.analyses,
         })
     }
 }
@@ -1344,7 +1350,47 @@ impl ExcelValidator {
             converted_rows: Vec::new(),
             problems: Vec::new(),
             values_markers: None,
+            analyses: Vec::new(),
         })
+    }
+
+    /// Rows made by the importer, not read from a sheet, such as the analyses of a bioassay
+    /// results sheet: keyed by the data dictionary's titles, with `headers` in CSV order, each with
+    /// the sheet row it comes from. Validated and exported like a sheet's rows, as the sheet
+    /// `sheet_name`.
+    pub fn from_rows(
+        sheet_name: &str,
+        schema: &Value,
+        headers: Vec<String>,
+        rows: Vec<ParsedExcelRow>,
+    ) -> Result<Self> {
+        let validator = jsonschema::validator_for(schema)
+            .map_err(|e| anyhow::anyhow!("Invalid JSON schema: {}", e))?;
+        let field_schemas = Self::extract_field_schemas(schema)?;
+        Ok(ExcelValidator {
+            sheet_name: sheet_name.to_string(),
+            validator,
+            field_schemas,
+            validation_reports: Vec::new(),
+            headers,
+            held: Vec::new(),
+            rows,
+            unpivot_summary: None,
+            extra_columns_summary: None,
+            error_cells_summary: None,
+            changes: Vec::new(),
+            questions: Vec::new(),
+            converted_rows: Vec::new(),
+            problems: Vec::new(),
+            values_markers: None,
+            analyses: Vec::new(),
+        })
+    }
+
+    /// The analyses of a bioassay results sheet, one per row, in sheet order; empty for any other
+    /// sheet. See [`ExcelValidatorBuilder::unpivot_bioassay`].
+    pub fn analyses(&self) -> &[crate::bioassay::Analysis] {
+        &self.analyses
     }
 
     /// What the unpivot did (columns kept and unpivoted, rows produced), when the sheet was
@@ -2407,6 +2453,7 @@ impl ExcelValidator {
             converted_rows,
             problems,
             values_markers,
+            analyses: Vec::new(),
         })
     }
 

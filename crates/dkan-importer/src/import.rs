@@ -7,7 +7,11 @@ use crate::dkan::{Dkan, HttpsUrl, NewDistribution};
 use crate::model::{DataDictionary, dictionary_url};
 use crate::run_log::{RunLog, changes_lines, converted_rows_lines, questions_lines};
 use excel_core::anyhow::{self, Result};
-use excel_core::bioassay::{BioassayUnpivot, RESULT_VALUE_FIELD_NAME};
+use excel_core::bioassay::{
+    ANALYSIS_ID_FIELD_NAME, ANALYSIS_LABEL_FIELD_NAME, ANALYSIS_TYPE_FIELD_NAME, Analysis,
+    AnalysisNumbers, BIOASSAY_ANALYSIS_TYPE, BIOASSAY_NAME_FIELD_NAME, BioassayUnpivot,
+    CONTRIBUTING_SAMPLES_FIELD_NAME, MAIN_DETERMINAND_FIELD_NAME, RESULT_VALUE_FIELD_NAME,
+};
 use excel_core::master_index::{
     CAMPAIGN_CODE_COLUMN, CASE_STUDY_COLUMN, CampaignSource, MasterIndex, SEA_MAPPING_SHEET,
     STATION_ID_FIELD_NAME, SUB_MATRIX_FIELD_NAME, SeaMapping,
@@ -17,7 +21,9 @@ use excel_core::sample_code::{
     SOURCE_SAMPLE_CODE_FIELD_NAME, SampleCodeMap,
 };
 use excel_core::serde_json::Value;
-use excel_core::{ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot};
+use excel_core::{
+    ExcelValidator, ExcelValidatorBuilder, RowsRefused, Unpivot, bioassay_analysis_numbers,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
@@ -83,7 +89,8 @@ pub struct Import {
     /// With the index: where the case study and campaign of each row's new Sample code come from
     pub campaign: Campaign,
     /// The path of the CSV file of a Samples import, as given: the rows' template Sample Codes are
-    /// replaced by the new codes it gives them; see [`SampleCodeMap`]. Not with the index.
+    /// replaced by the new codes it gives them, or, with [`Unpivoting::Bioassay`], the sample codes
+    /// of the tags the results name; see [`SampleCodeMap`]. Not with the index.
     pub sample_codes_from: Option<String>,
 }
 
@@ -107,10 +114,25 @@ pub enum Campaign {
 pub enum Unpivoting {
     /// Analytical results: one column per sample; see [`Unpivot`]
     Chemistry(Unpivot),
-    /// Bioassay results: one column per group of samples, each tag going to the field named
-    /// `sample_tag`, each result to `result_value`, and each tag's code in the Sample sheet to
-    /// `source_sample_code`, when the data dictionary has it; see [`BioassayUnpivot`]
-    Bioassay,
+    /// Bioassay results: one column per group of samples, each result giving one row with the
+    /// group's sample code (from the Samples CSV file of [`Import::sample_codes_from`]) in
+    /// `sample_code`, its tags in `contributing_samples`, the result in `result_value` and its
+    /// row's analysis id in `analysis_id`; the analyses go to a second CSV file. See
+    /// [`BioassayUnpivot`].
+    Bioassay(BioassayRun),
+}
+
+/// What a bioassay results import needs besides the Samples CSV file: where its analyses go
+#[derive(Debug, Clone)]
+pub struct BioassayRun {
+    /// The Analyses data dictionary: its UUID when uploading, the path of its file with
+    /// [`Mode::Check`]
+    pub analyses_dictionary: String,
+    /// The name the analyses CSV file is saved, and uploaded, as
+    pub analyses_csv_file_name: String,
+    /// The Excel files whose bioassay results sheets' analyses this file's are numbered after,
+    /// in that order; see [`bioassay_analysis_numbers`]
+    pub number_after: Vec<String>,
 }
 
 /// What a run does with the rows it validates
@@ -233,6 +255,8 @@ struct Reached<'a, D> {
     after: Vec<(String, Vec<u8>)>,
     /// When given, with the CSV file's path; see [`Import::sample_codes_from`]
     sample_codes: Option<(String, SampleCodeMap)>,
+    /// With [`Unpivoting::Bioassay`]: the Analyses data dictionary, needed before the sheet is read
+    analyses_dictionary: Option<Result<DataDictionary>>,
     /// Only shown when uploading
     dataset_name: Name,
     /// Needed to validate the rows, so stopping the run once the top of the log is written
@@ -263,12 +287,15 @@ fn reach<'a, E: Environment>(
                 after,
                 sample_codes,
             } = read_inputs(import, environment)?;
+            let analyses_dictionary = bioassay_run(import)
+                .map(|run| read_dictionary_file(environment, &run.analyses_dictionary));
             return Ok(Reached {
                 destination: Destination::Checked,
                 workbook,
                 index,
                 after,
                 sample_codes,
+                analyses_dictionary,
                 dataset_name: Name::NotRead("checking: no dataset".to_string()),
                 data_dictionary: read_dictionary_file(environment, dictionary_file),
             });
@@ -292,6 +319,8 @@ fn reach<'a, E: Environment>(
         Err(e) => Name::NotRead(e.to_string()),
     };
     let data_dictionary = dkan.data_dictionary(&upload.data_dictionary_id);
+    let analyses_dictionary =
+        bioassay_run(import).map(|run| dkan.data_dictionary(&run.analyses_dictionary));
     Ok(Reached {
         destination: Destination::Dataset {
             dkan,
@@ -302,9 +331,18 @@ fn reach<'a, E: Environment>(
         index,
         after,
         sample_codes,
+        analyses_dictionary,
         dataset_name,
         data_dictionary,
     })
+}
+
+/// What the bioassay results import `import` needs besides the sheet, when it is one
+fn bioassay_run(import: &Import) -> Option<&BioassayRun> {
+    match &import.unpivot {
+        Some(Unpivoting::Bioassay(run)) => Some(run),
+        None | Some(Unpivoting::Chemistry(_)) => None,
+    }
 }
 
 /// The Excel file, the Master data index, when given, the Excel files to number after, each with
@@ -343,7 +381,12 @@ fn read_inputs<E: Environment>(
         }
     };
     let mut after = Vec::new();
-    if let Campaign::FromSeas { after: paths } = &import.campaign {
+    let paths = match (&import.campaign, bioassay_run(import)) {
+        (_, Some(run)) => run.number_after.as_slice(),
+        (Campaign::FromSeas { after: paths }, None) => paths.as_slice(),
+        (Campaign::OfStations(_) | Campaign::FromColumns, None) => &[],
+    };
+    {
         for path in paths {
             let bytes = environment.read_file(path).map_err(|e| {
                 format!("Cannot read the Excel file to number after \"{path}\": {e}")
@@ -351,13 +394,26 @@ fn read_inputs<E: Environment>(
             after.push((path.clone(), bytes));
         }
     }
+    // Bioassay results name their samples by tag; other sheets by their template Sample Code
+    let key = match bioassay_run(import) {
+        Some(_) => SAMPLE_TAG_FIELD_NAME,
+        None => SOURCE_SAMPLE_CODE_FIELD_NAME,
+    };
     let sample_codes = match &import.sample_codes_from {
+        None if bioassay_run(import).is_some() => {
+            return Err(
+                "--unpivot-bioassay needs the Samples CSV file with --sample-codes-from, for the sample code of each result."
+                    .to_string()
+                    .into(),
+            );
+        }
         None => None,
         Some(path) => {
             let bytes = environment
                 .read_file(path)
                 .map_err(|e| format!("Cannot read the Samples CSV file \"{path}\": {e}"))?;
-            let map = SampleCodeMap::from_csv(&bytes).map_err(|e| format!("\"{path}\": {e}"))?;
+            let map =
+                SampleCodeMap::from_csv(&bytes, key).map_err(|e| format!("\"{path}\": {e}"))?;
             Some((path.clone(), map))
         }
     };
@@ -512,6 +568,7 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         index,
         after,
         sample_codes,
+        analyses_dictionary,
         data_dictionary,
         ..
     } = reached?;
@@ -558,19 +615,11 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         }
     };
 
-    // Also before reading the sheets: the fields a bioassay sheet is unpivoted into
-    let bioassay = match &import.unpivot {
-        Some(Unpivoting::Bioassay) => {
-            let titles = |name| field_title(&title_to_name_mapping, name, BY_BIOASSAY);
-            Some(BioassayUnpivot {
-                headers_column: titles(SAMPLE_TAG_FIELD_NAME)?,
-                values_column: titles(RESULT_VALUE_FIELD_NAME)?,
-                source_code_column: titles(SOURCE_SAMPLE_CODE_FIELD_NAME).ok(),
-            })
-        }
-        None | Some(Unpivoting::Chemistry(_)) => None,
+    // Bioassay results take the Samples CSV file's codes by tag, into their own fields
+    let (sample_codes, bioassay_codes) = match bioassay_run(import) {
+        Some(_) => (None, sample_codes),
+        None => (sample_codes, None),
     };
-
     // Also before reading the sheets: the fields the Samples CSV file's codes go into
     let recode = match sample_codes {
         None => None,
@@ -583,6 +632,66 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
                 map,
             })
         }
+    };
+
+    // Also before reading the sheets: the fields a bioassay sheet is unpivoted into, the
+    // analyses' data dictionary, and the analysis numbers this file's continue after
+    let bioassay = match (bioassay_run(import), bioassay_codes) {
+        (Some(run), Some((path, codes))) => {
+            let titles = |name| field_title(&title_to_name_mapping, name, BY_BIOASSAY);
+            let unpivot = BioassayUnpivot {
+                codes,
+                after: AnalysisNumbers::new(),
+                values_column: titles(RESULT_VALUE_FIELD_NAME)?,
+                sample_code_column: titles(SAMPLE_CODE_FIELD_NAME)?,
+                contributing_column: titles(CONTRIBUTING_SAMPLES_FIELD_NAME)?,
+                analysis_column: titles(ANALYSIS_ID_FIELD_NAME)?,
+                name_column: titles(BIOASSAY_NAME_FIELD_NAME)?,
+                determinand_column: titles(MAIN_DETERMINAND_FIELD_NAME).ok(),
+            };
+            let analyses = match analyses_dictionary {
+                Some(dictionary) => dictionary.map_err(|e| {
+                    format!(
+                        "The Analyses data dictionary \"{}\": {e}",
+                        run.analyses_dictionary
+                    )
+                })?,
+                None => return Err("The Analyses data dictionary was not read.".into()),
+            };
+            let analyses = AnalysesTarget::new(analyses)?;
+            log.info(&format!(
+                "✅ Sample codes of the results from the Samples CSV file \"{}\" ({} Sample Tag(s)); analyses validated with the data dictionary \"{}\"",
+                file_name(&path),
+                unpivot.codes.len(),
+                analyses.dictionary.name
+            ))?;
+            let mut after_numbers = AnalysisNumbers::new();
+            for (path, workbook) in &after {
+                after_numbers = bioassay_analysis_numbers(
+                    workbook,
+                    import.sheet_names.first(),
+                    &unpivot.name_column,
+                    &after_numbers,
+                )
+                .map_err(|e| {
+                    format!("Cannot number the analyses after those of \"{path}\": {e:#}")
+                })?;
+                log.info(&format!(
+                    "✅ Analyses numbered after those of \"{}\": {}",
+                    file_name(path),
+                    numbers_line(&after_numbers)
+                ))?;
+            }
+            Some((
+                BioassayUnpivot {
+                    after: after_numbers,
+                    ..unpivot
+                },
+                analyses,
+                run,
+            ))
+        }
+        _ => None,
     };
 
     // Before this file's: the numbers its codes continue after
@@ -620,8 +729,8 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         builder = match &import.unpivot {
             None => builder,
             Some(Unpivoting::Chemistry(unpivot)) => builder.unpivot(unpivot.clone()),
-            Some(Unpivoting::Bioassay) => match &bioassay {
-                Some(bioassay) => builder.unpivot_bioassay(bioassay.clone()),
+            Some(Unpivoting::Bioassay(_)) => match &bioassay {
+                Some((unpivot, ..)) => builder.unpivot_bioassay(unpivot.clone()),
                 None => builder,
             },
         };
@@ -724,6 +833,36 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
     }
     log.info("✅ Validation completed!")?;
 
+    // Before anything is saved or uploaded: the analyses, validated with their own dictionary
+    let analyses = match &bioassay {
+        None => None,
+        Some((_, target, run)) => {
+            let found: Vec<Analysis> = sheets
+                .iter()
+                .flat_map(|sheet| sheet.analyses().iter().cloned())
+                .collect();
+            let mut validator = target.rows(&found)?;
+            if let Err(refused) = validator.validate_excel() {
+                let message = refusal_message(
+                    environment,
+                    &format!("{VALIDATION_REPORT_TITLE}: analyses"),
+                    &top,
+                    &refused,
+                );
+                return Err(format!("The analyses: {message}").into());
+            }
+            let csv = validator
+                .to_csv(&target.title_to_name_mapping)
+                .map_err(|e| format!("Failed to create the analyses CSV with error: {e}"))?;
+            log.info(&format!(
+                "✅ {} analysis(es) validated with the data dictionary \"{}\"",
+                found.len(),
+                target.dictionary.name
+            ))?;
+            Some((csv, found.len(), target, *run))
+        }
+    };
+
     let csv = ExcelValidator::merged_csv(&sheets, &title_to_name_mapping)
         .map_err(|e| format!("Failed to create CSV with error: {e}"))?;
     *progress = Progress::CsvNotSaved { rows };
@@ -732,6 +871,20 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         .save_csv(&import.csv_file_name, &csv)
         .map_err(|e| format!("Cannot save the CSV file \"{}\": {e}", import.csv_file_name))?;
     *progress = Progress::CsvGenerated { rows };
+    if let Some((csv, count, _, run)) = &analyses {
+        environment
+            .save_csv(&run.analyses_csv_file_name, csv)
+            .map_err(|e| {
+                format!(
+                    "Cannot save the analyses CSV file \"{}\": {e}",
+                    run.analyses_csv_file_name
+                )
+            })?;
+        log.info(&format!(
+            "✅ Analyses CSV file saved: {} ({count} row(s))",
+            run.analyses_csv_file_name
+        ))?;
+    }
 
     let Destination::Dataset {
         dkan,
@@ -770,7 +923,100 @@ fn steps<E: Environment, L: Write, O: Write, R: Write>(
         dkan.delete_file(&previous)?;
         *replaced = Replaced::Deleted(previous);
     }
+
+    if let Some((csv, _, target, run)) = analyses {
+        let name = &run.analyses_csv_file_name;
+        let failed = |e: Box<dyn std::error::Error>| {
+            format!("The results were added, but not their analyses: {name}: {e}")
+        };
+        let file_url = dkan.upload_csv(name, csv).map_err(|e| failed(e.into()))?;
+        let added = dkan
+            .add_distribution(
+                &upload.dataset_id,
+                NewDistribution {
+                    file_name: name,
+                    file_url: &file_url,
+                    data_dictionary_url: &dictionary_url(&base_url, &target.dictionary.id),
+                },
+            )
+            .map_err(|e| failed(e.into()))?;
+        let replaced = match added.previous_csv_filename {
+            None => " as a new distribution".to_string(),
+            Some(previous) => {
+                dkan.delete_file(&previous).map_err(|e| failed(e.into()))?;
+                format!(", replacing {previous}, whose file was deleted")
+            }
+        };
+        log.info(&format!(
+            "✅ Uploaded {name} and added it to dataset \"{}\" ({}){replaced}",
+            added.dataset_title, upload.dataset_id
+        ))?;
+    }
     Ok(())
+}
+
+/// The Analyses data dictionary, and the titles of the fields the analyses fill in
+struct AnalysesTarget {
+    dictionary: DataDictionary,
+    schema: Value,
+    title_to_name_mapping: HashMap<String, String>,
+    id: String,
+    analysis_type: String,
+    label: String,
+}
+
+impl AnalysesTarget {
+    /// Refused when the dictionary lacks a field the analyses fill in
+    fn new(dictionary: DataDictionary) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        let schema = dictionary.to_json_schema()?;
+        let title_to_name_mapping =
+            DataDictionary::create_title_to_name_mapping(&dictionary.fields)?;
+        let titles = |name| {
+            field_title(&title_to_name_mapping, name, BY_ANALYSES)
+                .map_err(|e| format!("The Analyses data dictionary: {e}"))
+        };
+        Ok(AnalysesTarget {
+            id: titles(ANALYSIS_ID_FIELD_NAME)?,
+            analysis_type: titles(ANALYSIS_TYPE_FIELD_NAME)?,
+            label: titles(ANALYSIS_LABEL_FIELD_NAME)?,
+            dictionary,
+            schema,
+            title_to_name_mapping,
+        })
+    }
+
+    /// The rows of `analyses`, to validate and export
+    fn rows(&self, analyses: &[Analysis]) -> std::result::Result<ExcelValidator, String> {
+        let rows = analyses
+            .iter()
+            .map(|analysis| {
+                let mut row = excel_core::serde_json::Map::new();
+                row.insert(self.id.clone(), Value::String(analysis.id.clone()));
+                row.insert(
+                    self.analysis_type.clone(),
+                    Value::String(BIOASSAY_ANALYSIS_TYPE.to_string()),
+                );
+                row.insert(self.label.clone(), Value::String(analysis.label.clone()));
+                (analysis.row, row)
+            })
+            .collect();
+        let headers = vec![
+            self.id.clone(),
+            self.analysis_type.clone(),
+            self.label.clone(),
+        ];
+        ExcelValidator::from_rows("Analyses", &self.schema, headers, rows)
+            .map_err(|e| format!("The analyses cannot be validated: {e}"))
+    }
+}
+
+/// The largest analysis number of each prefix, as `MICROTOX 3, ECOTOX 1`
+fn numbers_line(numbers: &AnalysisNumbers) -> String {
+    numbers
+        .iter()
+        .map(|(prefix, number)| format!("{prefix} {number}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What normalising the rows with the Master data index needs: the index, and the titles of the
@@ -873,6 +1119,7 @@ impl NumberAfter<'_> {
 /// What fills in the fields [`field_title`] looks for, to say why each is needed
 const BY_INDEX: &str = "with the Master data index";
 const BY_BIOASSAY: &str = "from the bioassay results with --unpivot-bioassay";
+const BY_ANALYSES: &str = "with the analyses of the bioassay results";
 const BY_SAMPLES_CSV: &str = "from the Samples CSV file with --sample-codes-from";
 
 /// The title of the data dictionary field named `name`, from `title_to_name_mapping`; refused

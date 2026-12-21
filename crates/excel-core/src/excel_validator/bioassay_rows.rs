@@ -1,5 +1,5 @@
-//! Reading a bioassay results sheet as one row per result and Sample Tag; see
-//! [`BioassayUnpivot`]
+//! Reading a bioassay results sheet as one row per result, each with its group's sample code and
+//! tags and its row's analysis id; see [`BioassayUnpivot`]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -12,38 +12,95 @@ use super::{
     SkipReason, column_name, column_span, is_blank, sheet_column, sheet_row,
 };
 use crate::bioassay::{
-    BioassayResult, BioassayUnpivot, NO_RESULT, SAMPLE_CODE_COLUMN, SAMPLE_SHEET,
-    SAMPLE_TAG_COLUMN, TagGroup,
+    Analysis, AnalysisNumbers, BioassayResult, BioassayUnpivot, NO_RESULT, TagGroup,
+    next_analysis_id,
 };
+use crate::master_index::row_list;
+use crate::sample_code::SampleCodeMap;
 use crate::utils::normalize_string;
 
 /// What a column of the results sheet is
 enum Column {
     /// A data dictionary field, copied to every row
     Kept,
-    /// Results of the samples with these tags
-    Tags(Vec<String>),
+    /// Results of the samples with these tags, all of the sample with this code
+    Tags { tags: Vec<String>, code: String },
     /// Neither: ignored while empty, refused once it holds data, saying why
     Neither(String),
 }
 
-/// The samples of the workbook's [`SAMPLE_SHEET`]: each tag, with its lab's code when the data
-/// dictionary takes it
-struct Samples {
-    /// By tag: the sheet row of each sample with the tag, and its code, `None` when the codes are
-    /// not taken. A tag in more than one row cannot be imported, as its samples cannot be told
-    /// apart, but only matters when a column names it.
-    rows: HashMap<String, Vec<(usize, Option<String>)>>,
+/// The sheet's range, from `workbook`
+fn sheet_range(workbook: &[u8], sheet_name: &str) -> Result<Range<Data>> {
+    let mut workbook = Xlsx::new(std::io::Cursor::new(workbook))
+        .context("The Excel file is not a valid .xlsx workbook")?;
+    workbook
+        .worksheet_range(sheet_name)
+        .with_context(|| format!("The sheet \"{sheet_name}\" does not exist in the Excel file"))
 }
 
-impl Samples {
-    /// The code of the one sample with `tag`
-    fn code(&self, tag: &str) -> Option<&str> {
-        match self.rows.get(tag)?.as_slice() {
-            [(_, code)] => code.as_deref(),
-            _ => None,
+/// The cells of a sheet row, Excel error values read as blank: they are failed calculations, not
+/// data
+fn without_errors(row: &[Data]) -> Vec<Data> {
+    row.iter()
+        .map(|cell| match cell {
+            Data::Error(_) => Data::Empty,
+            cell => cell.clone(),
+        })
+        .collect()
+}
+
+/// The largest analysis numbers once the rows of the bioassay results sheet `sheet_name` of
+/// `workbook` are numbered after `after`, as [`ExcelValidatorBuilder::unpivot_bioassay`] numbers
+/// them: every row that is not blank is one analysis, numbered by its `name_column`. Refused when
+/// the sheet has no such column, or a row has no name.
+///
+/// [`ExcelValidatorBuilder::unpivot_bioassay`]: super::ExcelValidatorBuilder::unpivot_bioassay
+pub fn bioassay_analysis_numbers(
+    workbook: &[u8],
+    sheet_name: &str,
+    name_column: &str,
+    after: &AnalysisNumbers,
+) -> Result<AnalysisNumbers> {
+    let range = sheet_range(workbook, sheet_name)?;
+    let (first_row, _) = range.start().unwrap_or((0, 0));
+    let mut rows = range.rows();
+    let name_column = normalize_string(name_column);
+    let Some(name_at) = rows
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .position(|cell| normalize_string(&cell.to_string()) == name_column)
+    else {
+        return Err(anyhow::anyhow!(
+            "The sheet \"{sheet_name}\" has no \"{name_column}\" column, which names each row's analysis."
+        ));
+    };
+    let mut numbers = after.clone();
+    let mut unnamed = Vec::new();
+    for (row_index, row) in rows.enumerate() {
+        let row = without_errors(row);
+        if row.iter().all(is_blank) {
+            continue;
+        }
+        let name = row.get(name_at).map(Data::to_string).unwrap_or_default();
+        if name.trim().is_empty() {
+            unnamed.push(sheet_row(first_row, row_index.saturating_add(1)));
+            continue;
+        }
+        if next_analysis_id(&mut numbers, &name).is_none() {
+            return Err(anyhow::anyhow!(
+                "The sheet \"{sheet_name}\" has more analyses of \"{}\" than numbers left.",
+                name.trim()
+            ));
         }
     }
+    if !unnamed.is_empty() {
+        return Err(anyhow::anyhow!(
+            "The sheet \"{sheet_name}\" has rows without a {name_column}, which their analysis id is made from: row(s) {}",
+            row_list(&unnamed)
+        ));
+    }
+    Ok(numbers)
 }
 
 impl ExcelValidator {
@@ -52,28 +109,13 @@ impl ExcelValidator {
         workbook: &[u8],
         bioassay: &BioassayUnpivot,
     ) -> Result<ProcessedSheet> {
-        let mut workbook = Xlsx::new(std::io::Cursor::new(workbook))
-            .context("The Excel file is not a valid .xlsx workbook")?;
-        let range = workbook
-            .worksheet_range(&self.sheet_name)
-            .with_context(|| {
-                format!(
-                    "The sheet \"{}\" does not exist in the Excel file",
-                    self.sheet_name
-                )
-            })?;
-        let headers_column = normalize_string(&bioassay.headers_column);
+        let range = sheet_range(workbook, &self.sheet_name)?;
         let values_column = normalize_string(&bioassay.values_column);
-        let source_field = bioassay.source_code_column.as_deref().map(normalize_string);
-        let source_field = source_field.as_deref();
-        let samples = match workbook.worksheet_range(SAMPLE_SHEET) {
-            Ok(sample_range) => read_samples(&sample_range, source_field)?,
-            Err(_) => {
-                return Err(anyhow::anyhow!(
-                    "The bioassay results name the samples of the sheet \"{SAMPLE_SHEET}\", which the Excel file does not have."
-                ));
-            }
-        };
+        let code_column = normalize_string(&bioassay.sample_code_column);
+        let contributing_column = normalize_string(&bioassay.contributing_column);
+        let analysis_column = normalize_string(&bioassay.analysis_column);
+        let name_column = normalize_string(&bioassay.name_column);
+        let determinand_column = bioassay.determinand_column.as_deref().map(normalize_string);
 
         let (first_row, first_col) = range.start().unwrap_or((0, 0));
         let mut rows = range.rows();
@@ -93,10 +135,22 @@ impl ExcelValidator {
             )
         };
 
-        // The targets: dictionary fields the sheet does not have
-        if headers_column == values_column {
+        // The targets: distinct dictionary fields the sheet does not have
+        let targets = [
+            ("values column", values_column.as_str()),
+            ("sample code field", code_column.as_str()),
+            ("contributing samples field", contributing_column.as_str()),
+            ("analysis id field", analysis_column.as_str()),
+        ];
+        let distinct: BTreeSet<&str> = targets.iter().map(|(_, field)| *field).collect();
+        if distinct.len() != targets.len() {
             return Err(anyhow::anyhow!(
-                "The headers column and the values column must be different fields; both are \"{headers_column}\"."
+                "The fields the bioassay results go into must be different: {}.",
+                targets
+                    .iter()
+                    .map(|(role, field)| format!("{role} \"{field}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         let mut candidates: Vec<&str> = self
@@ -106,14 +160,7 @@ impl ExcelValidator {
             .filter(|field| !headers.iter().any(|header| header == field))
             .collect();
         candidates.sort_unstable();
-        let targets = [
-            ("headers column", headers_column.as_str()),
-            ("values column", values_column.as_str()),
-        ];
-        for (role, field) in targets
-            .into_iter()
-            .chain(source_field.map(|field| ("field filled from the Sample sheet", field)))
-        {
+        for (role, field) in targets {
             if !candidates.contains(&field) {
                 return Err(anyhow::anyhow!(
                     "The {role} \"{field}\" must be a data dictionary field that is not a column in the sheet \"{}\". Candidates: {}",
@@ -131,18 +178,32 @@ impl ExcelValidator {
                 "The values column \"{values_column}\" must take text, as a result may follow a qualifier such as ≥."
             ));
         }
+        let Some(name_at) = columns
+            .iter()
+            .position(|column| column.as_deref() == Some(name_column.as_str()))
+        else {
+            return Err(anyhow::anyhow!(
+                "The sheet \"{}\" has no \"{name_column}\" column, which names each row's analysis.",
+                self.sheet_name
+            ));
+        };
+        let determinand_at = determinand_column.as_deref().and_then(|determinand| {
+            columns
+                .iter()
+                .position(|column| column.as_deref() == Some(determinand))
+        });
 
         let layout: Vec<Option<Column>> = columns
             .iter()
             .map(|column| {
                 column
                     .as_ref()
-                    .map(|header| self.column_of(header, &samples))
+                    .map(|header| self.column_of(header, &bioassay.codes))
             })
             .collect();
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, column) in layout.iter().enumerate() {
-            let Some(Column::Tags(tags)) = column else {
+            let Some(Column::Tags { tags, .. }) = column else {
                 continue;
             };
             for tag in tags {
@@ -162,6 +223,10 @@ impl ExcelValidator {
         }
 
         let mut parsed_rows: Vec<ParsedExcelRow> = Vec::new();
+        let mut analyses: Vec<Analysis> = Vec::new();
+        let mut numbers = bioassay.after.clone();
+        let mut unnamed: Vec<usize> = Vec::new();
+        let mut unnumbered: Vec<usize> = Vec::new();
         let mut changes: Vec<Change> = Vec::new();
         let mut blank_cells: usize = 0;
         let mut no_result_cells: usize = 0;
@@ -177,25 +242,50 @@ impl ExcelValidator {
                 column: column_name(sheet_column(first_col, i)),
                 header: columns.get(i).cloned().flatten(),
             };
-            // Excel error values are failed calculations, not data: read as blank, and listed
-            let row: Vec<Data> = row
-                .iter()
-                .enumerate()
-                .map(|(i, cell)| match cell {
-                    Data::Error(_) => {
-                        changes.push(Change {
-                            cell: sheet_cell(i),
-                            value: CellValue::from(cell),
-                            kind: ChangeKind::Emptied,
-                        });
-                        Data::Empty
-                    }
-                    cell => cell.clone(),
-                })
-                .collect();
+            for (i, cell) in row.iter().enumerate() {
+                if matches!(cell, Data::Error(_)) {
+                    changes.push(Change {
+                        cell: sheet_cell(i),
+                        value: CellValue::from(cell),
+                        kind: ChangeKind::Emptied,
+                    });
+                }
+            }
+            let row = without_errors(row);
             if row.iter().all(is_blank) {
                 continue;
             }
+
+            // Every row is one analysis
+            let text = |at: Option<usize>| {
+                at.and_then(|i| row.get(i))
+                    .map(|cell| cell.to_string().trim().to_string())
+                    .filter(|text| !text.is_empty())
+            };
+            let analysis_id = match text(Some(name_at)) {
+                None => {
+                    unnamed.push(row_number);
+                    None
+                }
+                Some(name) => match next_analysis_id(&mut numbers, &name) {
+                    None => {
+                        unnumbered.push(row_number);
+                        None
+                    }
+                    Some(id) => {
+                        let label = match text(determinand_at) {
+                            Some(determinand) => format!("{name} – {determinand}"),
+                            None => name,
+                        };
+                        analyses.push(Analysis {
+                            id: id.clone(),
+                            label,
+                            row: row_number,
+                        });
+                        Some(id)
+                    }
+                },
+            };
 
             let mut kept = Map::new();
             for (i, (cell, column)) in row.iter().zip(&layout).enumerate() {
@@ -220,9 +310,12 @@ impl ExcelValidator {
                     _ => {}
                 }
             }
+            if let Some(id) = &analysis_id {
+                kept.insert(analysis_column.clone(), Value::String(id.clone()));
+            }
 
             for (i, (cell, column)) in row.iter().zip(&layout).enumerate() {
-                let Some(Column::Tags(tags)) = column else {
+                let Some(Column::Tags { tags, code }) = column else {
                     continue;
                 };
                 if is_blank(cell) {
@@ -262,19 +355,29 @@ impl ExcelValidator {
                         },
                     });
                 }
-                for tag in tags {
-                    let mut result = kept.clone();
-                    result.insert(headers_column.clone(), Value::String(tag.clone()));
-                    result.insert(values_column.clone(), Value::String(value.clone()));
-                    if let (Some(field), Some(code)) = (source_field, samples.code(tag)) {
-                        result.insert(field.to_string(), Value::String(code.to_string()));
-                    }
-                    parsed_rows.push((row_number, result));
-                }
+                let mut result = kept.clone();
+                result.insert(code_column.clone(), Value::String(code.clone()));
+                result.insert(contributing_column.clone(), Value::String(tags.join(", ")));
+                result.insert(values_column.clone(), Value::String(value));
+                parsed_rows.push((row_number, result));
             }
         }
 
         let mut problems: Vec<String> = Vec::new();
+        if !unnamed.is_empty() {
+            problems.push(format!(
+                "The sheet \"{}\" has rows without a {name_column}, which their analysis id is made from. Name their bioassay and try again: row(s) {}",
+                self.sheet_name,
+                row_list(&unnamed)
+            ));
+        }
+        if !unnumbered.is_empty() {
+            problems.push(format!(
+                "The sheet \"{}\" has rows whose analysis has no number left: row(s) {}",
+                self.sheet_name,
+                row_list(&unnumbered)
+            ));
+        }
         if !unnamed_with_data.is_empty() {
             problems.push(format!(
                 "The sheet \"{}\" has data in {} column(s) without a header. Add a header or clear these cells and try again:\n  {}",
@@ -308,7 +411,7 @@ impl ExcelValidator {
         let refused = neither(true);
         if !refused.is_empty() {
             problems.push(format!(
-                "The sheet \"{}\" has data in {} column(s) that are neither data dictionary fields nor Sample Tags of the Sample sheet. Correct their headers and try again:\n  {}",
+                "The sheet \"{}\" has data in {} column(s) that are neither data dictionary fields nor Sample Tags of one sample of the Samples CSV file. Correct their headers and try again:\n  {}",
                 self.sheet_name,
                 refused.len(),
                 refused.join("\n  ")
@@ -337,7 +440,7 @@ impl ExcelValidator {
             .zip(&layout)
             .enumerate()
             .filter_map(|(i, (header, column))| match column {
-                Some(Column::Tags(_)) => header.as_deref().map(|header| (i, header)),
+                Some(Column::Tags { .. }) => header.as_deref().map(|header| (i, header)),
                 _ => None,
             })
             .collect();
@@ -351,14 +454,6 @@ impl ExcelValidator {
                 NO_RESULT.join(" or ")
             ));
         }
-        let source = match source_field {
-            Some(field) => format!(
-                " {field} is the {SAMPLE_CODE_COLUMN} of each tag in the {SAMPLE_SHEET} sheet."
-            ),
-            None => format!(
-                " The {SAMPLE_SHEET} sheet's {SAMPLE_CODE_COLUMN}s are not imported: no field takes them."
-            ),
-        };
         let ignored = neither(false);
         let ignored = if ignored.is_empty() {
             String::new()
@@ -369,26 +464,35 @@ impl ExcelValidator {
                 ignored.join(", ")
             )
         };
+        let ids = match (analyses.first(), analyses.last()) {
+            (Some(first), Some(last)) if first.id != last.id => {
+                format!(" ({} to {})", first.id, last.id)
+            }
+            (Some(first), _) => format!(" ({})", first.id),
+            _ => String::new(),
+        };
         let summary = format!(
-            "Keeping {} column(s) {}; unpivoting {} column(s) {} of {} Sample Tag(s) into {} / {}: {} row(s){}.{}{}",
+            "Keeping {} column(s) {}; unpivoting {} column(s) {} of {} Sample Tag(s) into one row per result: {} row(s) of {} analysis(es){ids}{}.{}",
             kept_columns.len(),
             column_span(&kept_columns, first_col),
             tag_columns.len(),
             column_span(&tag_columns, first_col),
             seen.len(),
-            headers_column,
-            values_column,
             parsed_rows.len(),
+            analyses.len(),
             skipped,
-            source,
             ignored
         );
 
         let headers = kept_columns
             .iter()
             .map(|(_, header)| header.to_string())
-            .chain([headers_column.clone(), values_column.clone()])
-            .chain(source_field.map(String::from))
+            .chain([
+                code_column,
+                contributing_column,
+                values_column,
+                analysis_column,
+            ])
             .collect();
         Ok(ProcessedSheet {
             headers,
@@ -402,11 +506,13 @@ impl ExcelValidator {
             converted_rows: Vec::new(),
             problems,
             values_markers: None,
+            analyses,
         })
     }
 
-    /// What the column headed `header` is: a field, the results of tags of `samples`, or neither
-    fn column_of(&self, header: &str, samples: &Samples) -> Column {
+    /// What the column headed `header` is: a field, the results of tags of one sample of `codes`,
+    /// or neither
+    fn column_of(&self, header: &str, codes: &SampleCodeMap) -> Column {
         if self.field_schemas.contains_key(header) {
             return Column::Kept;
         }
@@ -414,79 +520,49 @@ impl ExcelValidator {
             Ok(group) => group,
             Err(reason) => return Column::Neither(reason),
         };
-        let twice: Vec<String> = group
-            .tags()
-            .iter()
-            .filter_map(|tag| {
-                let rows = samples.rows.get(tag).filter(|rows| rows.len() > 1)?;
-                let rows: Vec<String> = rows.iter().map(|(row, _)| row.to_string()).collect();
-                Some(format!(
-                    "{tag} is in the {SAMPLE_SHEET} sheet more than once (rows {})",
-                    rows.join(", ")
-                ))
-            })
-            .collect();
-        if !twice.is_empty() {
-            return Column::Neither(twice.join("; "));
-        }
         let missing: Vec<&str> = group
             .tags()
             .iter()
             .map(String::as_str)
-            .filter(|tag| !samples.rows.contains_key(*tag))
+            .filter(|tag| codes.code(tag).is_none())
             .collect();
         match missing.as_slice() {
-            [] => Column::Tags(group.tags().to_vec()),
-            [tag] => Column::Neither(format!(
-                "{tag} is not a {SAMPLE_TAG_COLUMN} of the {SAMPLE_SHEET} sheet"
-            )),
-            tags => Column::Neither(format!(
-                "{} are not {SAMPLE_TAG_COLUMN}s of the {SAMPLE_SHEET} sheet",
-                tags.join(", ")
+            [] => {}
+            [tag] => {
+                return Column::Neither(format!(
+                    "{tag} is not a Sample Tag of the Samples CSV file"
+                ));
+            }
+            tags => {
+                return Column::Neither(format!(
+                    "{} are not Sample Tags of the Samples CSV file",
+                    tags.join(", ")
+                ));
+            }
+        }
+        // By code, the tags of each sample, in the order the header names them
+        let mut samples: Vec<(&str, Vec<&str>)> = Vec::new();
+        for tag in group.tags() {
+            let code = codes.code(tag).unwrap_or_default();
+            match samples.iter_mut().find(|(c, _)| *c == code) {
+                Some((_, tags)) => tags.push(tag),
+                None => samples.push((code, vec![tag])),
+            }
+        }
+        match samples.as_slice() {
+            [(code, _)] => Column::Tags {
+                tags: group.tags().to_vec(),
+                code: code.to_string(),
+            },
+            samples => Column::Neither(format!(
+                "its tags are of {} samples, so its results have no one sample code: {}",
+                samples.len(),
+                samples
+                    .iter()
+                    .map(|(code, tags)| format!("{code} ({})", tags.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             )),
         }
     }
-}
-
-/// The tags of the Sample sheet, each with its rows and its codes when `source_field` takes them
-fn read_samples(range: &Range<Data>, source_field: Option<&str>) -> Result<Samples> {
-    let (first_row, _) = range.start().unwrap_or((0, 0));
-    let mut rows = range.rows();
-    let header_row = rows.next().unwrap_or_default();
-    let position = |name: &str| {
-        header_row
-            .iter()
-            .position(|cell| normalize_string(&cell.to_string()) == name)
-    };
-    let Some(tag_column) = position(SAMPLE_TAG_COLUMN) else {
-        return Err(anyhow::anyhow!(
-            "The sheet \"{SAMPLE_SHEET}\" has no \"{SAMPLE_TAG_COLUMN}\" column."
-        ));
-    };
-    let code_column = match (source_field, position(SAMPLE_CODE_COLUMN)) {
-        (None, _) => None,
-        (Some(_), Some(column)) => Some(column),
-        (Some(field), None) => {
-            return Err(anyhow::anyhow!(
-                "The sheet \"{SAMPLE_SHEET}\" has no \"{SAMPLE_CODE_COLUMN}\" column, which the data dictionary's {field} field takes."
-            ));
-        }
-    };
-
-    let mut samples: HashMap<String, Vec<(usize, Option<String>)>> = HashMap::new();
-    for (row_index, row) in rows.enumerate() {
-        let text = |column: usize| {
-            row.get(column)
-                .map(|cell| cell.to_string().trim().to_string())
-                .filter(|text| !text.is_empty())
-        };
-        let Some(tag) = text(tag_column) else {
-            continue;
-        };
-        samples.entry(tag).or_default().push((
-            sheet_row(first_row, row_index.saturating_add(1)),
-            code_column.and_then(text),
-        ));
-    }
-    Ok(Samples { rows: samples })
 }

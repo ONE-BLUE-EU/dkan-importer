@@ -25,5 +25,6 @@ pub use excel_validator::{
     DEFAULT_MARKER_LIMITS, DEFAULT_VALUES_MARKERS, DETECTION_FIELD, DKAN_IMPORT_BLOCK_BYTES,
     Difference, ExcelValidator, ExcelValidatorBuilder, FieldSchema, IDENTIFICATION_LEVEL,
     IDENTIFICATION_LEVEL_FIELD, InvalidRows, LOD_FIELD, LOQ_FIELD, MarkerLimit, Question,
-    RowsRefused, SchemaType, SheetCell, SkipReason, UNITS_FIELD, Unpivot, parse_values_marker,
+    RowsRefused, SchemaType, SheetCell, SkipReason, UNITS_FIELD, Unpivot,
+    bioassay_analysis_numbers, parse_values_marker,
 };
