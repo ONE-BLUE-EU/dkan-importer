@@ -360,7 +360,7 @@ Coast; label "<Bioassay name> – <Main determinand>"; lab/method_link empty; NA
   has no uploaded files: the Samples file's download URL is a 404 there).
 - [x] Biota on local (2026-12-21, fresh prod sync): C01 90/90, C02 19/19, Megafauna 63/63 Samples /
   Biota parameters, every Biota parameters row matched to its sample, 172 distinct codes.
-- [ ] Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D; `data/work/bioassay-edits-2026-12-19.csv`).
+- [x] (done 2026-12-22, Drive copy checked) Remote Iberian file, Bioassays!AA1: `OBA-ST09-S-ECOTOX-A, B, C, D` → `OBA-ST09-S-ECOTOX-A, B, C` (the Sample sheet has no ST09 D; `data/work/bioassay-edits-2026-12-19.csv`).
 - [ ] `--check` file names carry only sheet and second: two checks in the same second overwrite each other's CSV. Add the Excel file's name.
 - [ ] Two titles copy template typos ("differring", "Cathegorial"): fix in the templates and titles together, or keep.
 
