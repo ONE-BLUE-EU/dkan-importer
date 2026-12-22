@@ -460,9 +460,10 @@ Code. With a placeholder institution (scratch copy), all 281 codes are distinct.
   (`data/work/bird-institution-2026-12-22.csv`, by setcells.py).
 - [x] Bird file dry run (live dictionaries): Sample 109 rows, Biota parameters 109, all matched; the
   109 codes recompute independently, none overlaps the 172 live ones (C01_BLS24 continues at 000015).
-- [ ] Upload the edited bird file to Drive as a new version (user).
-- [ ] Bird import: `data/work/import-biota.sh https://localhost bird`, verify, then
-  `data/work/import-biota.sh https://data.one-blue.eu bird`, verify. Tell the PO: imported, UNIMI.
+- [x] Edited bird file uploaded to Drive (identical to local, checked 2026-12-22).
+- [x] Bird import, local then live (2026-12-22 10:45, `data/work/import-biota.sh <url> bird`): 109 samples,
+  109 Biota parameters, all matched, UNIMI, codes recomputed; the other 3 datasets unchanged.
+- [ ] Tell the PO: imported, Institution Code UNIMI (draft).
 
 ## Sample imports with the index on the local site (2026-12-10)
 
