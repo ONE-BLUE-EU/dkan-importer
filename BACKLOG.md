@@ -452,7 +452,17 @@ Code. With a placeholder institution (scratch copy), all 281 codes are distinct.
   for ESP25 rows sampled 2023) or campaign year (his example BA25)? "Adriatic Sea" (51 rows) →
   North/Middle (ours) or ADR? BIRD dataset and Institution Code. Ecotox analysis per sheet row and
   numbering across campaigns OK? Changing year or Adriatic means re-importing all Biota.
-- [ ] BIRD after the PO's answers (`--number-after` C01, C02, Megafauna).
+- [x] PO answered (2026-12-21 21:52): Q1 sampling year (no change); Q2 keep North / Middle Adriatic
+  (checked: North rows 44.2–45.5 N around Venice, Middle rows "Middle Adriatic sub-basin" or Tremiti
+  42.1 N); Q3 bird file → dataset 7abed775 "Mediterranean case study - Scopoli's shearwater blood
+  samples - 2024"; Q4 analyses per sheet row OK. Institution Code not answered: user chose UNIMI
+  (dataset description: "by the University of Milan"); set in Sample!I2:I110 of the local bird file
+  (`data/work/bird-institution-2026-12-22.csv`, by setcells.py).
+- [x] Bird file dry run (live dictionaries): Sample 109 rows, Biota parameters 109, all matched; the
+  109 codes recompute independently, none overlaps the 172 live ones (C01_BLS24 continues at 000015).
+- [ ] Upload the edited bird file to Drive as a new version (user).
+- [ ] Bird import: `data/work/import-biota.sh https://localhost bird`, verify, then
+  `data/work/import-biota.sh https://data.one-blue.eu bird`, verify. Tell the PO: imported, UNIMI.
 
 ## Sample imports with the index on the local site (2026-12-10)
 
